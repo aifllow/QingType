@@ -1,0 +1,26 @@
+# 依赖与许可
+
+轻言的源码、界面和随附示例按 [GPL-3.0-or-later](LICENSE) 发布。上游依赖、字体、词库和可选模型保留各自的许可。
+
+## 安装包
+
+- 系统提供 [libpinyin](https://github.com/libpinyin/libpinyin)（GPLv3+）、[IBus](https://github.com/ibus/ibus)、[OpenCC](https://github.com/BYVoid/OpenCC)、GTK 4、libadwaita、PipeWire 和系统词库。Ubuntu 的版权文件在 `/usr/share/doc/<包名>/copyright`。
+- Rust 依赖的版本和校验值见 [Cargo.lock](Cargo.lock)。可用 `cargo vendor --locked vendor` 取得依赖源码。SQLite 源码随 libsqlite3-sys 提供。
+- 语音运行库取自 [sherpa-onnx 2.0.4](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4)。[构建配置](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4/cmake)列出各原生依赖。包括 [ONNX Runtime 1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2)、[Eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1) 和 [Kaldi Decoder](https://github.com/k2-fsa/kaldi-decoder/tree/v0.6.5)。
+- [原生库清单](packaging/native-notices)列出上游项目、修订版本和许可文件。构建时由 [packaging/notices](packaging/notices) 汇总至 `/usr/share/doc/qingtype/NOTICE.txt`。
+
+## 可选组件
+
+安装包不带模型权重。选择下载后，轻言向 GitHub 或 Hugging Face 请求文件，下载站点会接收到网络请求和 IP 地址。键入的内容、录音和个人词库不参与下载。每个文件的来源与 SHA-256 见 [models.json](assets/models.json)。
+
+| 功能 | 来源与条款 |
+| --- | --- |
+| 离线听写 | [Zipformer](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20) · Apache 2.0，[Silero VAD](https://github.com/snakers4/silero-vad/blob/master/LICENSE) · MIT，[SenseVoiceSmall](https://github.com/FunAudioLLM/SenseVoice) · [FunASR 模型许可](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) |
+| 文字整理 | [Qwen2.5 1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) · Apache 2.0 |
+| 长文整理 | [Qwen3 4B](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) · Apache 2.0 |
+| 整理运行库 | [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171) · [MIT](https://github.com/ggml-org/llama.cpp/blob/b13171/LICENSE) |
+| 精细复听 | [Qwen3-ASR 1.7B 转换版](https://huggingface.co/thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8) · Apache 2.0 |
+
+SenseVoiceSmall 来自阿里巴巴集团（Alibaba Group），使用 [sherpa-onnx 转换版](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17)。请保留来源、作者和模型名称。商用或再分发前请核对 [FunASR 模型许可](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE) 的使用范围和限制。
+
+[UER 语境选词](https://huggingface.co/uer/chinese_roberta_L-4_H-256/tree/68d674689f3c9d425e5436149c8acece077187f1)和 [Qwen3-ASR 0.6B 转换版](https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/tree/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a)未在对应版本标明权重许可。轻言只接受本地导入。请在有权使用这些文件时选择对应版本的模型目录。

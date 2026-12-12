@@ -1,0 +1,16 @@
+/target/
+*.part
+*.gguf
+*.onnx
+*.wav
+/dist/
+*.deb
+*.sqlite3*
+*.log
+*.pem
+*.key
+.env*
+/settings.json
+/choices.json
+/voice-tests/
+/runtime/

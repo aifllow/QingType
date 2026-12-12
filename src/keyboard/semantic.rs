@@ -1,0 +1,386 @@
+use super::{Choice, Span, protected, tail};
+use rmpv::{
+    Value, ValueRef,
+    decode::{read_value, read_value_ref},
+};
+use std::{collections::HashMap, fs, io::BufReader, path::Path};
+
+const D: usize = 256;
+const HEAD: usize = 64;
+const VOCAB: usize = 21128;
+
+fn tensor(node: &Value, size: usize) -> Option<Vec<f32>> {
+    let (1, mut bytes) = node.as_ext()? else {
+        return None;
+    };
+    let v = read_value_ref(&mut bytes).ok()?;
+    let ValueRef::Binary(values) = v.index(2) else {
+        return None;
+    };
+    if v.index(1).to_owned().as_str() != Some("float32") || values.len() != size * 4 {
+        return None;
+    }
+    Some(
+        values
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect(),
+    )
+}
+
+fn gelu(values: &mut [f32]) {
+    for x in values {
+        *x *= 0.5 * (1. + (0.7978846 * *x * (1. + 0.044715 * *x * *x)).tanh());
+    }
+}
+
+struct Dense {
+    kernel: Vec<f32>,
+    bias: Vec<f32>,
+}
+
+impl Dense {
+    fn load(node: &Value, input: usize, output: usize) -> Option<Self> {
+        Some(Self {
+            kernel: tensor(&node["kernel"], input * output)?,
+            bias: tensor(&node["bias"], output)?,
+        })
+    }
+
+    fn apply(&self, x: &[f32]) -> Vec<f32> {
+        let n = self.bias.len();
+        let k = self.kernel.len() / n;
+        let m = x.len() / k;
+        let mut y = self.bias.repeat(m);
+        // Both tensors are contiguous row-major, with dimensions checked at load.
+        unsafe {
+            matrixmultiply::sgemm(
+                m,
+                k,
+                n,
+                1.,
+                x.as_ptr(),
+                k as isize,
+                1,
+                self.kernel.as_ptr(),
+                n as isize,
+                1,
+                1.,
+                y.as_mut_ptr(),
+                n as isize,
+                1,
+            );
+        }
+        y
+    }
+}
+
+struct Norm {
+    scale: Vec<f32>,
+    bias: Vec<f32>,
+}
+
+impl Norm {
+    fn load(node: &Value) -> Option<Self> {
+        let node = &node["LayerNorm"];
+        Some(Self {
+            scale: tensor(&node["scale"], D)?,
+            bias: tensor(&node["bias"], D)?,
+        })
+    }
+
+    fn apply(&self, x: &mut [f32]) {
+        for row in x.as_chunks_mut::<D>().0 {
+            let mean = row.iter().sum::<f32>() / D as f32;
+            let std = (row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / D as f32 + 1e-12)
+                .sqrt();
+            for (j, v) in row.iter_mut().enumerate() {
+                *v = (*v - mean) / std * self.scale[j] + self.bias[j];
+            }
+        }
+    }
+}
+
+struct Residual {
+    projection: Dense,
+    norm: Norm,
+}
+
+impl Residual {
+    fn load(node: &Value, input: usize) -> Option<Self> {
+        Some(Self {
+            projection: Dense::load(&node["dense"], input, D)?,
+            norm: Norm::load(node)?,
+        })
+    }
+
+    fn add(&self, x: &mut [f32], y: &[f32]) {
+        for (value, extra) in x.iter_mut().zip(self.projection.apply(y)) {
+            *value += extra;
+        }
+        self.norm.apply(x);
+    }
+}
+
+struct Layer {
+    q: Dense,
+    k: Dense,
+    v: Dense,
+    attention: Residual,
+    hidden: Dense,
+    output: Residual,
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn attend(q: &[f32], k: &[f32], v: &[f32]) -> Vec<f32> {
+    let mut output = vec![0.; q.len()];
+    let mut weights = [0f32; 32];
+    let weights = &mut weights[..k.len() / D];
+    for (i, query) in q.as_chunks::<HEAD>().0.iter().enumerate() {
+        let offset = i * HEAD % D;
+        let row = |j: usize| j * D + offset..j * D + offset + HEAD;
+        for (j, score) in weights.iter_mut().enumerate() {
+            *score = dot(query, &k[row(j)]) * 0.125;
+        }
+        let peak = weights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mut sum = 0.;
+        for score in weights.iter_mut() {
+            *score = (*score - peak).exp();
+            sum += *score;
+        }
+        let joined = &mut output[i * HEAD..(i + 1) * HEAD];
+        for (j, w) in weights.iter().enumerate() {
+            for (y, value) in joined.iter_mut().zip(&v[row(j)]) {
+                *y += value * (w / sum);
+            }
+        }
+    }
+    output
+}
+
+impl Layer {
+    fn load(node: &Value) -> Option<Self> {
+        let a = &node["attention"];
+        let qkv = |s: &str| Dense::load(&a["self"][s], D, D);
+        Some(Self {
+            q: qkv("query")?,
+            k: qkv("key")?,
+            v: qkv("value")?,
+            attention: Residual::load(&a["output"], D)?,
+            hidden: Dense::load(&node["intermediate"]["dense"], D, 4 * D)?,
+            output: Residual::load(&node["output"], 4 * D)?,
+        })
+    }
+
+    fn run(&self, x: &mut Vec<f32>, mask: &[usize]) {
+        let k = self.k.apply(x);
+        let v = self.v.apply(x);
+        if !mask.is_empty() {
+            *x = mask
+                .iter()
+                .flat_map(|i| x[i * D..(i + 1) * D].iter().copied())
+                .collect();
+        }
+        let joined = attend(&self.q.apply(x), &k, &v);
+        self.attention.add(x, &joined);
+        let mut y = self.hidden.apply(x);
+        gelu(&mut y);
+        self.output.add(x, &y);
+    }
+}
+
+pub(super) struct Model {
+    ids: HashMap<String, usize>,
+    word: Vec<f32>,
+    position: Vec<f32>,
+    norm: Norm,
+    layers: Vec<Layer>,
+    transform: Dense,
+    head: Norm,
+    bias: Vec<f32>,
+}
+
+impl Model {
+    pub fn load(folder: &Path) -> Option<Self> {
+        let vocab = fs::read_to_string(folder.join("vocab.txt")).ok()?;
+        if vocab.lines().count() != VOCAB {
+            return None;
+        }
+        let ids = vocab
+            .lines()
+            .enumerate()
+            .map(|(i, s)| (s.to_owned(), i))
+            .collect();
+        let mut file = BufReader::new(fs::File::open(folder.join("flax_model.msgpack")).ok()?);
+        let root = read_value(&mut file).ok()?;
+        let bert = &root["bert"];
+        let embed = &bert["embeddings"];
+        let cls = &root["cls"]["predictions"];
+        let segment = tensor(&embed["token_type_embeddings"]["embedding"], 2 * D)?;
+        let mut position = tensor(&embed["position_embeddings"]["embedding"], 512 * D)?;
+        position.truncate(32 * D);
+        for (i, p) in position.iter_mut().enumerate() {
+            *p += segment[i % D];
+        }
+        Some(Self {
+            ids,
+            position,
+            word: tensor(&embed["word_embeddings"]["embedding"], VOCAB * D)?,
+            norm: Norm::load(embed)?,
+            layers: (0..4)
+                .map(|i| Layer::load(&bert["encoder"]["layer"][i.to_string().as_str()]))
+                .collect::<Option<_>>()?,
+            transform: Dense::load(&cls["transform"]["dense"], D, D)?,
+            head: Norm::load(&cls["transform"])?,
+            bias: tensor(&cls["bias"], VOCAB)?,
+        })
+    }
+
+    fn scores(&self, prefix: &str, choices: &[Choice], positions: &[usize]) -> Option<Vec<f32>> {
+        let prefix = tail(prefix, 12);
+        let origin = prefix.chars().count();
+        let start = (origin + positions[0]).saturating_sub(12);
+        let end = origin + positions.last()? + 11;
+        if end - start > 30 {
+            return None;
+        }
+        let mask: Vec<_> = positions.iter().map(|p| origin + p - start + 1).collect();
+        let mut tokens = vec![*self.ids.get("[CLS]")?];
+        let unk = *self.ids.get("[UNK]")?;
+        let id = |c: char| self.ids.get(c.encode_utf8(&mut [0; 4]) as &str).copied();
+        for ch in prefix
+            .chars()
+            .chain(choices[0].text.chars())
+            .skip(start)
+            .take(end - start)
+        {
+            tokens.push(id(ch).unwrap_or(unk));
+        }
+        tokens.push(*self.ids.get("[SEP]")?);
+        for &i in &mask {
+            tokens[i] = *self.ids.get("[MASK]")?;
+        }
+        let word = |i: usize| &self.word[i * D..(i + 1) * D];
+        let mut x = Vec::with_capacity(tokens.len() * D);
+        for (i, t) in tokens.into_iter().enumerate() {
+            x.extend(
+                word(t)
+                    .iter()
+                    .zip(&self.position[i * D..])
+                    .map(|(a, b)| a + b),
+            );
+        }
+        self.norm.apply(&mut x);
+        for (i, layer) in self.layers.iter().enumerate() {
+            layer.run(
+                &mut x,
+                if i + 1 == self.layers.len() {
+                    &mask
+                } else {
+                    &[]
+                },
+            );
+        }
+        let mut y = self.transform.apply(&x);
+        gelu(&mut y);
+        self.head.apply(&mut y);
+        choices
+            .iter()
+            .map(|item| {
+                let mut sum = 0.;
+                for (&p, row) in positions.iter().zip(y.as_chunks::<D>().0) {
+                    let i = id(item.text.chars().nth(p)?)?;
+                    sum += dot(word(i), row) + self.bias[i];
+                }
+                Some(sum / positions.len() as f32)
+            })
+            .collect()
+    }
+
+    pub fn promote(&self, prefix: &str, choices: &mut Vec<Choice>, n: usize) {
+        if !(2..=96).contains(&n)
+            || n + prefix.chars().count() < 4
+            || choices[0].text.chars().count() != n
+        {
+            return;
+        }
+        let base = &choices[0];
+        let mut variants = vec![];
+        if (4..=9).contains(&n) {
+            for item in choices.iter().skip(1).take(5) {
+                if item.text.chars().count() == 2
+                    && item
+                        .text
+                        .chars()
+                        .zip(base.text.chars())
+                        .any(|(a, b)| a == b)
+                {
+                    let text = item.text.clone() + tail(&base.text, n - 2);
+                    if !choices.iter().take(6).any(|c| c.text == text) {
+                        variants.push(Choice::native(text, item.mode, Span::All));
+                    }
+                }
+            }
+        }
+        let mut groups = Vec::<(Vec<usize>, Vec<Choice>)>::new();
+        let guards = protected(&base.text);
+        for item in variants.iter().chain(choices.iter().skip(1).take(4)) {
+            if item.text.chars().count() != n || protected(&item.text) != guards {
+                continue;
+            }
+            let positions: Vec<_> = base
+                .text
+                .chars()
+                .zip(item.text.chars())
+                .enumerate()
+                .filter_map(|(i, (a, b))| (a != b).then_some(i))
+                .collect();
+            if positions.is_empty() || positions.last().unwrap() - positions[0] > 1 {
+                continue;
+            }
+            if let Some((_, group)) = groups.iter_mut().find(|(p, _)| *p == positions) {
+                group.push(item.clone());
+            } else {
+                groups.push((positions, vec![base.clone(), item.clone()]));
+            }
+        }
+        let mut best = 0.;
+        let mut winner = None;
+        for (positions, group) in groups.iter().take(if n <= 9 { 2 } else { 1 }) {
+            let Some(scores) = self.scores(prefix, group, positions) else {
+                continue;
+            };
+            let (i, &score) = scores
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap();
+            let gain = score - scores[0];
+            let single = positions.len() == 1;
+            let strong = score >= 7.
+                || single
+                    && score >= 3.5
+                    && gain >= 3.2
+                    && scores
+                        .iter()
+                        .enumerate()
+                        .all(|(j, s)| i == j || score - s >= 1.85);
+            if strong && gain > best && gain >= if single { 1.85 } else { 3.5 } {
+                best = gain;
+                winner = Some(group[i].clone());
+                if best >= 6. {
+                    break;
+                }
+            }
+        }
+        if let Some(top) = winner {
+            choices.retain(|item| item.text != top.text);
+            choices.insert(0, top);
+        }
+    }
+}

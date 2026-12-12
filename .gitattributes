@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.tsv whitespace=-blank-at-eol
+*.mp4 binary
+*.gif binary
+*.png binary

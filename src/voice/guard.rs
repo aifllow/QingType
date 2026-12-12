@@ -1,0 +1,226 @@
+use crate::text::rx as re;
+use crate::text::tail;
+use similar::{Algorithm, DiffTag, capture_diff_slices, get_diff_ratio};
+use std::{collections::HashSet, sync::LazyLock};
+
+static TERMS: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"[./\\~@#_-]*[A-Za-z][A-Za-z0-9_+#-]*(?:[./\\~:@%?&=]+[A-Za-z0-9_+#-]+)*")
+        .unwrap()
+});
+
+fn terms(s: &str) -> HashSet<String> {
+    let mut words: HashSet<_> = re!(r"[a-zA-Z0-9_+#-]{2,}")
+        .find_iter(s)
+        .map(|m| m.as_str().to_ascii_lowercase())
+        .collect();
+    for han in re!(r"\p{Han}{2,}").find_iter(s) {
+        let run = han.as_str();
+        for (a, b) in run.chars().zip(run.chars().skip(1)) {
+            words.insert(format!("{a}{b}"));
+        }
+    }
+    words
+}
+
+pub(super) fn select(s: &str, text: &str) -> String {
+    let s = tail(s, 20_000).trim();
+    let recent = tail(s, 1400);
+    if recent.len() == s.len() {
+        return recent.to_owned();
+    }
+    let mut room = 4096 - recent.chars().count();
+    let query = terms(text);
+    let mut choices = vec![];
+    let mut offset = 0;
+    for p in s[..s.len() - recent.len()].split_inclusive(['\n', '。', '！', '？']) {
+        let mut rest = p;
+        while !rest.is_empty() {
+            let n = rest.char_indices().nth(420).map_or(rest.len(), |(i, _)| i);
+            let passage = rest[..n].trim();
+            rest = &rest[n..];
+            let words = terms(passage);
+            let hits = words.intersection(&query).count();
+            if hits >= 2 || words.intersection(&query).any(|w| w.is_ascii()) {
+                choices.push((hits as f32 / (words.len() as f32).sqrt(), offset, passage));
+            }
+            offset += 1;
+        }
+    }
+    choices.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut selected = vec![];
+    for (_, i, p) in choices {
+        let n = p.chars().count() + 1;
+        if n <= room {
+            selected.push((i, p));
+            room -= n;
+        }
+    }
+    selected.sort_unstable();
+    selected
+        .into_iter()
+        .map(|(_, p)| p)
+        .chain([recent])
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(super) fn protected(a: &str, b: &str) -> bool {
+    let numbers = fancy!(
+        r"(?:[+\-−＋－正负][ \t]*)?(?:\d+(?:[.:/]\d+)*[%％‰]?|[零〇一二三四五六七八九十百千万亿两]{2,}|(?<=[负正])一|[零〇二三四五六七八九两]|一(?=点|月|日|号|年|分|秒|时|小时|元|万|百|周|次|天|岁|公里))"
+    );
+    let nums = |s: &str| {
+        numbers
+            .find_iter(s)
+            .map(|m| m.ok().map(|m| m.as_str().to_owned()))
+            .collect::<Option<Vec<_>>>()
+    };
+    matches!((nums(a), nums(b)), (Some(x),Some(y)) if x == y) &&
+        [&*TERMS,
+         re!(r"不能|不要|不会|不|别|没|勿|未|无|禁止|拒绝|取消"),
+         re!(r"我想|希望|我觉得|可能|也许|大概|估计|应该|尽量|必须|打算|建议|考虑|可以吗|能否|请问|最好|愿意"),
+         re!(r"昨天|今天|明天|后天|上午|下午|晚上|早上|中午|凌晨|上周|下周|本周|周[一二三四五六日天]"),
+         re!(r"[我你他她]们?(不|没有)?(允许|同意|授权|拒绝)|请|麻烦|谢谢|辛苦|拜托"),
+         re!(r"开启|关闭|关掉|打开|同意|拒绝|发送|删除|保留|购买|出售|增加|减少|取消|接受|允许|上传|下载|启用|停用|禁用|收款|付款|(发给|寄给|转给|交给|抄送给?)\p{Han}{2,4}|[a-zA-Z0-9_.+-]*[/@\\][a-zA-Z0-9_/+@.\\-]+")
+        ].iter().all(|re| re.find_iter(a).map(|m|m.as_str()).eq(re.find_iter(b).map(|m|m.as_str())))
+}
+
+fn accepted(source: &str, output: &str, history: &str) -> bool {
+    if source == output {
+        return true;
+    }
+    if output.is_empty()
+        || re!(r"<\||\x1b|整理后|原文：|好的，以下|本次口述：|前文：").is_match(output)
+        || !protected(source, output)
+        || source.matches(['？', '?']).count() > output.matches(['？', '?']).count()
+        || source.ends_with(['？', '?']) && !output.ends_with(['？', '?'])
+    {
+        return false;
+    }
+    let a: Vec<char> = source.chars().collect();
+    let b: Vec<char> = output.chars().collect();
+    if b.len() * 100 < 55 * a.len() || b.len() * 100 > 132 * a.len() + 300 {
+        return false;
+    }
+    if !history.is_empty() {
+        let previous = terms(history);
+        if terms(output)
+            .difference(&terms(source))
+            .any(|word| previous.contains(word))
+        {
+            return false;
+        }
+    }
+    if a.len() <= 96 {
+        let transitions = re!(r"(^|[。！？\n])(还有|另外|不过|最后|同时)，");
+        if transitions.find_iter(source).count() > transitions.find_iter(output).count()
+            || b.len() > a.len() && source.replace('了', "") == output.replace('了', "")
+        {
+            return false;
+        }
+    }
+    let diff = capture_diff_slices(Algorithm::Myers, &a, &b);
+    if get_diff_ratio(&diff, a.len(), b.len()) < if a.len() <= 24 { 0.84 } else { 0.64 } {
+        return false;
+    }
+    let mut aligned = vec![false; a.len()];
+    for op in diff {
+        let (tag, x, y) = op.as_tag_tuple();
+        if tag == DiffTag::Equal {
+            aligned[x].fill(true);
+        } else if x.len().max(y.len()) > 24
+            || y.is_empty() && x.len() > 7
+            || (x.start == 0 || x.end == a.len()) && x.len() > 6
+        {
+            return false;
+        }
+    }
+    let (mut n, mut kept) = (0, 0);
+    for (ch, shared) in a.iter().copied().zip(aligned).chain([('。', false)]) {
+        if "，,。！？!?；;\n".contains(ch) {
+            if n >= 3 && kept * 100 < n * 35 {
+                return false;
+            }
+            n = 0;
+            kept = 0;
+        } else if ch.is_alphanumeric() {
+            n += 1;
+            kept += i32::from(shared);
+        }
+    }
+    true
+}
+
+pub(super) fn validate(source: &str, proposed: &str, history: &str) -> String {
+    let mut original = TERMS.find_iter(source);
+    let adjusted = TERMS.replace_all(proposed, |cap: &regex::Captures| {
+        original
+            .next()
+            .map(|m| m.as_str())
+            .filter(|s| s.eq_ignore_ascii_case(&cap[0]))
+            .unwrap_or(&cap[0])
+            .to_owned()
+    });
+    if accepted(source, &adjusted, history) {
+        return adjusted.into_owned();
+    }
+    if source.chars().count() >= 65 {
+        let ends = ['。', '！', '？'];
+        let old = source.split_inclusive(ends);
+        let new = adjusted.split_inclusive(ends);
+        if old.clone().count() == new.clone().count() {
+            let saved: String = old
+                .zip(new)
+                .map(|(a, b)| if accepted(a, b, history) { b } else { a })
+                .collect();
+            if accepted(source, &saved, history) {
+                return saved;
+            }
+        }
+    }
+    source.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_changes_of_meaning() {
+        for (a, b) in [
+            ("明天", "今天"),
+            ("下午", "上午"),
+            ("李华", "姜敏"),
+            ("−20", "20"),
+            ("不要", "请"),
+            ("建议", "同意"),
+            ("--soft", "soft"),
+            ("？", "。"),
+        ] {
+            let original =
+                "明天下午建议把读数设为 −20，不要运行 git reset --soft，发给李华，可以吗？";
+            assert_eq!(
+                validate(original, &original.replace(a, b), "姜敏已经离职。"),
+                original
+            );
+        }
+        assert!(accepted(
+            "请用 Python，读数为-20度。",
+            "请用 Python。读数为-20度。",
+            ""
+        ));
+        assert!(!accepted("我明天要去开会。", "我明天要去开会了。", ""));
+        assert!(!accepted("请注意，明天要带电脑。", "明天要带电脑。", ""));
+    }
+
+    #[test]
+    fn retrieves_relevant_earlier_context() {
+        let history = format!(
+            "海星项目采用 GTK。{}{}",
+            "天气很好。".repeat(75),
+            "开会讨论。".repeat(350)
+        );
+        let selected = select(&history, "海星项目的界面如何？");
+        assert!(selected.starts_with("海星项目采用 GTK。"));
+        assert!(!selected.contains("天气很好"));
+        assert!(selected.ends_with(tail(&history, 1400)) && selected.chars().count() <= 4096);
+    }
+}

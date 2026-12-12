@@ -1,0 +1,471 @@
+轻言 qing yan
+小鹤 xiao he
+小鹤双拼 xiao he shuang pin
+全拼 quan pin
+双拼 shuang pin
+中英混输 zhong ying hun shu
+输入法 shu ru fa
+语音输入 yu yin shu ru
+语音识别 yu yin shi bie
+语音转文字 yu yin zhuan wen zi
+语气词 yu qi ci
+上下文 shang xia wen
+开源项目 kai yuan xiang mu
+开源社区 kai yuan she qu
+开源软件 kai yuan ruan jian
+命令行 ming ling hang
+代码库 dai ma ku
+工作流 gong zuo liu
+快捷键 kuai jie jian
+剪贴板 jian tie ban
+前端 qian duan
+后端 hou duan
+本地部署 ben di bu shu
+向量数据库 xiang liang shu ju ku
+显卡 xian ka
+显存 xian cun
+云端 yun duan
+离线识别 li xian shi bie
+自动补全 zi dong bu quan
+候选词 hou xuan ci
+词库 ci ku
+微信 wei xin
+小程序 xiao cheng xu
+飞书 fei shu
+新加坡 xin jia po
+我想要 wo xiang yao
+一会儿 yi hui er
+没问题 mei wen ti
+辛苦了 xin ku le
+待会儿 dai hui er
+写代码 xie dai ma
+发邮件 fa you jian
+发消息 fa xiao xi
+查一下 cha yi xia
+帮我看一下 bang wo kan yi xia
+改一下 gai yi xia
+开个会 kai ge hui
+联调 lian tiao
+需求文档 xu qiu wen dang
+单元测试 dan yuan ce shi
+远程会议 yuan cheng hui yi
+等一下 deng yi xia
+等一会儿 deng yi hui er
+请稍等 qing shao deng
+回头见 hui tou jian
+看一下 kan yi xia
+问一下 wen yi xia
+想问一下 xiang wen yi xia
+星期 xing qi
+下周一 xia zhou yi
+发给我 fa gei wo
+晚点聊 wan dian liao
+一起吃饭 yi qi chi fan
+没关系 mei guan xi
+我想 wo xiang
+我想问 wo xiang wen
+我想知道 wo xiang zhi dao
+我想用 wo xiang yong
+我想试试 wo xiang shi shi
+好的 hao de
+没事 mei shi
+再说吧 zai shuo ba
+有时间 you shi jian
+什么时候 shen me shi hou
+明天 ming tian
+后天 hou tian
+明天下午 ming tian xia wu
+今天下午 jin tian xia wu
+明天上午 ming tian shang wu
+明天早上 ming tian zao shang
+今天晚上 jin tian wan shang
+语音助手 yu yin zhu shou
+语音消息 yu yin xiao xi
+语音转写 yu yin zhuan xie
+语音唤醒 yu yin huan xing
+实时翻译 shi shi fan yi
+实时预览 shi shi yu lan
+实时字幕 shi shi zi mu
+实时更新 shi shi geng xin
+实时同步 shi shi tong bu
+实时显示 shi shi xian shi
+实时识别 shi shi shi bie
+同音词 tong yin ci
+自定义 zi ding yi
+自定义短语 zi ding yi duan yu
+个人词库 ge ren ci ku
+用户词库 yong hu ci ku
+输入框 shu ru kuang
+悬浮窗 xuan fu chuang
+悬浮窗口 xuan fu chuang kou
+状态栏 zhuang tai lan
+任务栏 ren wu lan
+通知栏 tong zhi lan
+工具栏 gong ju lan
+搜索框 sou suo kuang
+下拉菜单 xia la cai dan
+全屏模式 quan ping mo shi
+深色模式 shen se mo shi
+键盘布局 jian pan bu ju
+中英文切换 zhong ying wen qie huan
+默认设置 mo ren she zhi
+系统设置 xi tong she zhi
+切换窗口 qie huan chuang kou
+消息通知 xiao xi tong zhi
+用户体验 yong hu ti yan
+数据集 shu ju ji
+知识库 zhi shi ku
+兼容性 jian rong xing
+兼容模式 jian rong mo shi
+性能优化 xing neng you hua
+内存占用 nei cun zhan yong
+文件管理器 wen jian guan li qi
+文件路径 wen jian lu jing
+复制粘贴 fu zhi zhan tie
+备份文件 bei fen wen jian
+数据备份 shu ju bei fen
+数据恢复 shu ju hui fu
+配置文件 pei zhi wen jian
+安装包 an zhuang bao
+依赖包 yi lai bao
+软件更新 ruan jian geng xin
+版本更新 ban ben geng xin
+升级版本 sheng ji ban ben
+项目进度 xiang mu jin du
+项目经理 xiang mu jing li
+接口文档 jie kou wen dang
+开发环境 kai fa huan jing
+测试环境 ce shi huan jing
+生产环境 sheng chan huan jing
+使用说明 shi yong shuo ming
+示例代码 shi li dai ma
+提交代码 ti jiao dai ma
+检查代码 jian cha dai ma
+合并请求 he bing qing qiu
+代码审查 dai ma shen cha
+代码评审 dai ma ping shen
+拉取代码 la qu dai ma
+测试用例 ce shi yong li
+测试报告 ce shi bao gao
+测试结果 ce shi jie guo
+回归测试 hui gui ce shi
+自动化测试 zi dong hua ce shi
+问题反馈 wen ti fan kui
+报错信息 bao cuo xin xi
+错误日志 cuo wu ri zhi
+故障排查 gu zhang pai cha
+修复问题 xiu fu wen ti
+解决方案 jie jue fang an
+会议纪要 hui yi ji yao
+会议通知 hui yi tong zhi
+会议时间 hui yi shi jian
+会议链接 hui yi lian jie
+会议记录 hui yi ji lu
+视频会议 shi pin hui yi
+共享屏幕 gong xiang ping mu
+日程安排 ri cheng an pai
+日程提醒 ri cheng ti xing
+截止时间 jie zhi shi jian
+工作计划 gong zuo ji hua
+工作总结 gong zuo zong jie
+待办事项 dai ban shi xiang
+通知一下 tong zhi yi xia
+检查一下 jian cha yi xia
+确认一下 que ren yi xia
+联系一下 lian xi yi xia
+试一下 shi yi xia
+考虑一下 kao lv yi xia
+讨论一下 tao lun yi xia
+安排一下 an pai yi xia
+帮个忙 bang ge mang
+麻烦你 ma fan ni
+麻烦了 ma fan le
+收到了 shou dao le
+收到回复 shou dao hui fu
+及时回复 ji shi hui fu
+尽快回复 jin kuai hui fu
+等待回复 deng dai hui fu
+回复消息 hui fu xiao xi
+回复邮件 hui fu you jian
+回复我 hui fu wo
+回复你 hui fu ni
+晚点回复 wan dian hui fu
+晚点再说 wan dian zai shuo
+稍后回复 shao hou hui fu
+稍后再试 shao hou zai shi
+有空 you kong
+有空吗 you kong ma
+有时间吗 you shi jian ma
+可以吗 ke yi ma
+方便吗 fang bian ma
+好吗 hao ma
+好了吗 hao le ma
+是吗 shi ma
+对吗 dui ma
+行吗 xing ma
+在吗 zai ma
+要不要 yao bu yao
+怎么样了 zen me yang le
+吃饭吧 chi fan ba
+走吧 zou ba
+好吧 hao ba
+没事吧 mei shi ba
+可以吧 ke yi ba
+试试吧 shi shi ba
+再看看 zai kan kan
+再试一次 zai shi yi ci
+再联系 zai lian xi 80
+再讨论 zai tao lun 80
+再修改 zai xiu gai 80
+再处理 zai chu li 80
+再确认 zai que ren 80
+再看 zai kan 80
+上午开会 shang wu kai hui 80
+下午开会 xia wu kai hui 80
+晚上开会 wan shang kai hui 80
+上午见 shang wu jian 80
+下午见 xia wu jian 80
+晚上见 wan shang jian 80
+周末见 zhou mo jian 80
+下周见 xia zhou jian 80
+明天见 ming tian jian 80
+一会儿见 yi hui er jian 80
+上午有空 shang wu you kong 80
+下午有空 xia wu you kong 80
+晚上有空 wan shang you kong 80
+上午有事 shang wu you shi 80
+下午有事 xia wu you shi 80
+晚上有事 wan shang you shi 80
+早上好 zao shang hao 80
+晚上好 wan shang hao 80
+早点休息 zao dian xiu xi 80
+已经到家 yi jing dao jia 80
+到家了 dao jia le 80
+到家后 dao jia hou 80
+订个 ding ge 80
+闹钟 nao zhong 80
+设置闹钟 she zhi nao zhong 80
+稍后再 shao hou zai 80
+给你回复 gei ni hui fu 80
+稍等一下 shao deng yi xia 200
+请处理 qing chu li 30
+请帮我 qing bang wo 80
+请确认 qing que ren 80
+请回复 qing hui fu 80
+请查收 qing cha shou 80
+请查看 qing cha kan 80
+请尽快 qing jin kuai 80
+请及时 qing ji shi 80
+请注意 qing zhu yi 80
+请问一下 qing wen yi xia 80
+请告诉我 qing gao su wo 80
+请发送 qing fa song 80
+请转发 qing zhuan fa 80
+请打开 qing da kai 80
+请关闭 qing guan bi 80
+请检查 qing jian cha 80
+请稍后 qing shao hou 80
+请提供 qing ti gong 80
+请联系 qing lian xi 80
+处理一下 chu li yi xia 80
+查看附件 cha kan fu jian 80
+邮件附件 you jian fu jian 80
+发送通知 fa song tong zhi 80
+推送通知 tui song tong zhi 80
+系统通知 xi tong tong zhi 80
+收到通知 shou dao tong zhi 80
+查看通知 cha kan tong zhi 80
+打开通知 da kai tong zhi 80
+关闭通知 guan bi tong zhi 80
+开启通知 kai qi tong zhi 80
+取消通知 qu xiao tong zhi 80
+提醒通知 ti xing tong zhi 80
+回复客户 hui fu ke hu 80
+回复通知 hui fu tong zhi 80
+回复信息 hui fu xin xi 80
+回复一下 hui fu yi xia 80
+文件夹 wen jian jia 80
+复制链接 fu zhi lian jie 80
+分享链接 fen xiang lian jie 80
+打开链接 da kai lian jie 80
+发送链接 fa song lian jie 80
+下载链接 xia zai lian jie 80
+退出登录 tui chu deng lu 80
+重新登录 chong xin deng lu 80
+登录账号 deng lu zhang hao 80
+清空列表 qing kong lie biao 80
+清空记录 qing kong ji lu 80
+设置提醒 she zhi ti xing 80
+添加提醒 tian jia ti xing 80
+取消提醒 qu xiao ti xing 80
+开会提醒 kai hui ti xing 80
+清楚说明 qing chu shuo ming 80
+我的同事 wo de tong shi 80
+同事们 tong shi men 80
+同时进行 tong shi jin xing 80
+附件 fu jian 3500
+早上七点 zao shang qi dian 80
+早上八点 zao shang ba dian 80
+早上九点 zao shang jiu dian 80
+上午八点 shang wu ba dian 80
+上午九点 shang wu jiu dian 80
+上午十点 shang wu shi dian 80
+上午十一点 shang wu shi yi dian 80
+中午十二点 zhong wu shi er dian 80
+下午一点 xia wu yi dian 80
+下午两点 xia wu liang dian 80
+下午三点 xia wu san dian 80
+下午四点 xia wu si dian 80
+下午五点 xia wu wu dian 80
+下午六点 xia wu liu dian 80
+晚上七点 wan shang qi dian 80
+晚上八点 wan shang ba dian 80
+晚上九点 wan shang jiu dian 80
+晚上十点 wan shang shi dian 80
+准时参加 zhun shi can jia 80
+会议安排 hui yi an pai 80
+会议室 hui yi shi 80
+线上会议 xian shang hui yi 80
+喝点 he dian 40
+吃点 chi dian 60
+喝水 he shui 80
+热水 re shui 80
+开一下 kai yi xia 300
+关一下 guan yi xia 300
+发一下 fa yi xia 300
+说一下 shuo yi xia 300
+写脚本 xie jiao ben 180
+跑脚本 pao jiao ben 180
+写程序 xie cheng xu 180
+写文档 xie wen dang 180
+想喝点 xiang he dian 120
+喝点水 he dian shui 120
+喝点咖啡 he dian ka fei 80
+喝杯咖啡 he bei ka fei 80
+吃点东西 chi dian dong xi 80
+早上见 zao shang jian 2000
+中午见 zhong wu jian 80
+明早见 ming zao jian 80
+一会见 yi hui jian 80
+收货地址 shou huo di zhi 150
+送货地址 song huo di zhi 150
+家庭地址 jia ting di zhi 120
+发货地址 fa huo di zhi 120
+收件地址 shou jian di zhi 120
+取件码 qu jian ma 90
+点外卖 dian wai mai 100
+送外卖 song wai mai 100
+外卖 wai mai 250
+一个座位 yi ge zuo wei 80
+换座位 huan zuo wei 80
+订座位 ding zuo wei 80
+换个位置 huan ge wei zhi 80
+聊一下 liao yi xia 80
+聊聊 liao liao 80
+谈一下 tan yi xia 80
+看下 kan xia 90
+去公园 qu gong yuan 95
+去公司 qu gong si 95
+去机场 qu ji chang 95
+去医院 qu yi yuan 95
+去车站 qu che zhan 95
+发个 fa ge 80
+发个消息 fa ge xiao xi 120
+发个地址 fa ge di zhi 120
+带钥匙 dai yao shi 120
+带手机 dai shou ji 120
+带电脑 dai dian nao 120
+请发个 qing fa ge 280
+请给个 qing gei ge 220
+发一份 fa yi fen 100
+换一个 huan yi ge 500
+换个 huan ge 120
+记得带 ji de dai 150
+记得去 ji de qu 150
+记得拿 ji de na 150
+记得把 ji de ba 120
+记得看 ji de kan 120
+记得要 ji de yao 120
+等我一下 deng wo yi xia 100
+等他一下 deng ta yi xia 80
+等我 deng wo 80
+就到 jiu dao 60
+就去 jiu qu 60
+就来 jiu lai 60
+就好 jiu hao 60
+下雨吗 xia yu ma 120
+会下雨 hui xia yu 120
+会下雪 hui xia xue 100
+下雪吗 xia xue ma 100
+去哪玩 qu na wan 120
+去哪吃 qu na chi 120
+几点到 ji dian dao 120
+到了说 dao le shuo 80
+到家给 dao jia gei 80
+跟我说 gen wo shuo 150
+先跟 xian gen 150
+先把 xian ba 120
+先给 xian gei 120
+先发 xian fa 150
+先去 xian qu 120
+先做 xian zuo 120
+再看下 zai kan xia 100
+再想想 zai xiang xiang 120
+再发 zai fa 80
+再聊 zai liao 120
+再核对 zai he dui 100
+再检查 zai jian cha 120
+发我 fa wo 150
+发他 fa ta 100
+发到 fa dao 180
+发群里 fa qun li 100
+发一遍 fa yi bian 120
+发一次 fa yi ci 100
+核对一遍 he dui yi bian 120
+看一遍 kan yi bian 90
+改到 gai dao 80
+改成 gai cheng 80
+例会时间 li hui shi jian 150
+周例会 zhou li hui 120
+开例会 kai li hui 100
+的例会 de li hui 80
+表格里 biao ge li 120
+文件里 wen jian li 120
+文档里 wen dang li 120
+邮件里 you jian li 120
+群里说 qun li shuo 120
+会议上 hui yi shang 120
+慢点 man dian 120
+快点 kuai dian 120
+早点 zao dian 80
+慢点儿 man dian er 120
+开慢点 kai man dian 120
+慢点啊 man dian a 80
+几点 ji dian 300
+几点钟 ji dian zhong 160
+几点开始 ji dian kai shi 120
+改到几点 gai dao ji dian 80
+改到下午 gai dao xia wu 80
+改到明天 gai dao ming tian 80
+几点开会 ji dian kai hui 80
+饭没 fan mei 100
+吃过饭 chi guo fan 160
+吃饭没 chi fan mei 120
+晾了 liang le 120
+晾衣服 liang yi fu 120
+带瓶 dai ping 120
+瓶水 ping shui 120
+带瓶水 dai ping shui 100
+爬山吗 pa shan ma 80
+出去玩吗 chu qu wan ma 80
+再聊吧 zai liao ba 120
+聊吧 liao ba 80
+聊什么 liao shen me 80
+忙什么 mang shen me 120
+放门口 fang men kou 120
+放桌上 fang zhuo shang 120
+放前台 fang qian tai 120
+再核对一遍 zai he dui yi bian 120
+再发一次 zai fa yi ci 120
+换个座位 huan ge zuo wei 120
+换一个座位 huan yi ge zuo wei 80

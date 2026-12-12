@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <name>org.freedesktop.IBus.Qingyan</name>
+  <description>轻言 · QingType</description>
+  <exec>"@ROOT@/qingyan" engine</exec>
+  <version>1.2.0</version>
+  <author>QingType contributors</author>
+  <license>GPL-3.0-or-later</license>
+  <homepage>https://github.com/aifllow/QingType</homepage>
+  <textdomain>qingyan</textdomain>
+  <engines>
+    <engine>
+      <name>qingyan</name>
+      <longname>轻言 · QingType</longname>
+      <version>1.2.0</version>
+      <language>zh_CN</language>
+      <description>小鹤双拼、全拼与本机实时听写</description>
+      <icon>@ROOT@/icon.svg</icon>
+      <layout>us</layout>
+      <rank>1</rank>
+      <symbol>轻</symbol>
+      <icon_prop_key>InputMode</icon_prop_key>
+      <setup>"@ROOT@/qingyan" preferences</setup>
+    </engine>
+  </engines>
+</component>

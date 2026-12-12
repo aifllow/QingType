@@ -1,0 +1,286 @@
+use crate::text::rx as re;
+use std::borrow::Cow;
+
+macro_rules! adjust {
+    ($s:ident, $($pattern:literal => $value:literal),+ $(,)?) => {
+        $(if let Ok(Cow::Owned(next)) = fancy!($pattern).try_replacen(&$s, 0, $value) { $s = next; })+
+    }
+}
+
+pub(super) fn clean(input: &str) -> String {
+    let mut s = input.trim().to_owned();
+    adjust!(s,
+        r"(^|[，。！？、；,!?;\s])(?:(?:嗯+|呃+|唔+|额+)(?:[，、,\s]+|(?=[我你他她这那咱请])))+" => "$1",
+        r"(^|[，、,])(?:那个|就是说|怎么说呢)[，、,]" => "$1",
+        r"(我想|我们|我觉得|这个|可以|就是|然后|明天|今天|昨天|后天|下周|本周|上午|下午|晚上)(?:[，, ]?\1)+" => "$1",
+        r"不用着急着(?=\p{Han})" => "不用急着",
+        r"(?<=\p{Han})呃+[，、, ](?=\p{Han})" => ""
+    );
+    let trimmed = s.trim_matches(['，', '、', ',', ' ']);
+    if trimmed.is_empty() { input } else { trimmed }.to_owned()
+}
+
+fn paired(a: &str, b: &str) -> bool {
+    a.chars().count() > 3
+        && [
+            (
+                re!(r"^(如果|假如|要是|一旦|只要|既然)"),
+                re!(r"^.{0,5}(那么|那[我你他她]|就|便|则)"),
+            ),
+            (re!(r"^只有"), re!(r"^.{0,5}(才|方可)")),
+            (
+                re!(r"^(虽然|即使|尽管|哪怕|就算)"),
+                re!(r"^.{0,5}(但是|但|却|仍然|还是|也)"),
+            ),
+            (re!(r"^(无论|不管)"), re!(r"^.{0,5}(都|也)")),
+            (re!(r"^(由于|因为)"), re!(r"^.{0,5}(所以|因此|于是)")),
+            (re!(r"^一方面"), re!(r"^另一方面")),
+        ]
+        .iter()
+        .any(|(head, tail)| head.is_match(a) && tail.is_match(b))
+}
+
+fn sequence(a: &str, b: &str) -> bool {
+    re!(r"(^|请|[你我他她]们?|大家|咱们|建议|打算|可以|需要|最好|不妨)先[^生前天例后进].+").is_match(a)
+        && re!(r"^(今天|明天|后天|下周|下次|等会儿|稍后|之后|然后|接下来|到时候|晚上|下午|上午)?([你我他她]们?|咱们|大家)?再[^见次说]").is_match(b)
+}
+
+fn question(sentence: &str) -> bool {
+    let s = sentence.trim();
+    re!(r"[\p{Han}A-Za-z\d+#%％‰] *吗$|(^|[，,])(对不对|行不行|好不好|是不是|可以不可以|怎么样)$|^(那|那么)?(你们?|我们|他|她|这个|那个|明天|后来|然后|你觉得|你说)呢$").is_match(s)
+        || (!re!(r"取决于|还不确定|还没定|不知道|不清楚|再说|再看|再决定|都[可行没不一]|就是|都得|的问题|的原因|的话|问问他|想知道|不确定").is_match(s)
+           && (re!(r"^(请问|我想请问|我想问一下|我想问问|还有|另外|那么)?[，,]?(那|那么)?(你们?觉得|你们?|我们?|咱们|他们?|她们?)?(这个问题|这个|那个|这件事|这次)?(今天|明天|后天|现在|[下这本]?周[一二三四五六日天])?(早上|上午|中午|下午|晚上|凌晨)?(到底|究竟|应该|该|要)?(谁|为什么|什么时候|几点|多久|怎么(办|样|看|做|用|写|走|改|处理|解决|安排|操作|安装|设置|联系|打开)|去哪里|在哪[里儿]|选哪[个种]|还?需要什么|(能不能|可不可以|要不要|有没有|是不是).)[^，,；;]*$").is_match(s)
+             || re!(r"(为什么|怎么(办|做|样|安排|解决)|什么时候|哪[个里天]|几[点时]|多久|多少|能不能|可不可以|有没有|要不要|该不该)[^，]{0,22}呢$|^你们?觉得[^，]{0,16}哪[个种]").is_match(s)))
+}
+
+fn clauses(s: &str) -> String {
+    let marks = ['，', '。', '！', '？', '；', '：', '\n'];
+    let mut pieces = Vec::<(&str, &str)>::new();
+    for group in s.split_inclusive(marks) {
+        let clause = group.trim_end_matches(marks);
+        let mark = &group[clause.len()..];
+        if let Some(&(prev, boundary)) = pieces.last()
+            && matches!(boundary, "。" | "，")
+        {
+            let i = pieces.len() - 1;
+            if sequence(prev, clause)
+                || paired(prev, clause)
+                || (prev.starts_with('等') && prev.ends_with("以后") && clause.starts_with("我们"))
+            {
+                pieces[i].1 = "，";
+                if i > 0
+                    && pieces[i - 1].1 == "，"
+                    && paired(prev, clause)
+                    && pieces[i - 1].0.chars().count() >= 7
+                    && prev.chars().count() + clause.chars().count() >= 12
+                {
+                    pieces[i - 1].1 = "。";
+                }
+            } else if i > 0
+                && matches!(pieces[i - 1].1, "。" | "，")
+                && matches!(
+                    prev,
+                    "不对" | "说错了" | "我说错了" | "我是说" | "更正一下" | "准确地说" | "改一下"
+                )
+                && re!(r"^(应该是|改[为成到]|换成|我是说|准确地说|说错了)").is_match(clause)
+            {
+                pieces[i - 1].1 = "，";
+                pieces[i].1 = "，";
+            }
+        }
+        pieces.push((clause, mark));
+    }
+    let mut result = String::with_capacity(s.len());
+    for (clause, mark) in pieces {
+        let cut = re!(r"([你我他她]们|大家|咱们)(也要|也会|也能|就会|就要|就得|才会|才能|还是|都要|都会|都能|就去|就改)|但是|那么|因此|所以|另一方面")
+            .find(clause).map(|m| clause.split_at(m.start())).filter(|(a,b)| paired(a,b));
+        if let Some((a, b)) = cut {
+            result.push_str(a);
+            result.push('，');
+            result.push_str(b);
+        } else {
+            result.push_str(clause);
+        }
+        result.push_str(mark);
+    }
+    result
+}
+
+pub fn repair(input: &str) -> String {
+    if input.contains(['“', '”', '「', '」', '"', '\x60']) {
+        return input.to_owned();
+    }
+    let mut s = input.to_owned();
+    adjust!(s,
+        r"(^|[，。！？； ])(今天|明天|后天|昨天|[下本这]?周[一二三四五六日天])(早上|上午|中午|下午|晚上|凌晨)((?:\d{1,2}|[一二两三四五六七八九十]{1,2})点(?:半|\d{1,2}分)?\p{Han}{2,8}?)[，。 ]?(?:呃+|嗯+|不对|说错了)[，。 ]?(\2(?!\3)(?:早上|上午|中午|下午|晚上|凌晨)\4)(?=[，。 ]?不是\3(?:[，。！？； ]|$))" => "$1$5"
+    );
+    s = clean(&s);
+    adjust!(s,
+        r"([我你他她])\1+(?=[想希需能会的在把要说觉])" => "$1",
+        r"(需要|想要|希望|可以|[我你他她]们?(?:认为|觉得|希望|打算|准备|需要|应该))[，、 ]?\1+" => "$1",
+        r"(需要|想要)要(?=[做看说设准备处提去考])" => "$1",
+        r"(^|[，。！？；\n])([我你他她]们?)。(?=看看|试试|听听|说说|告诉|帮忙|允许|正在|打算|认为|知道|希望|觉得|愿意|需要|想要|想问)" => "$1$2",
+        r"(?<=\p{Han})嗯+[，、](?=\p{Han})" => "，",
+        r"(?<=\p{Han})嗯+。(?=要|应该|必须|需要|可以|能|才)" => "",
+        r"(^|[。！？\n])(?:然后的话|那个就是说)[，。]?" => "$1",
+        r"(^|[。！？\n])(?:嗯|呃|啊)+[。，、]?(?=我|你|请|麻烦|这个|所以)" => "$1",
+        r"(^|[。！？\n])([我你他她]们?(?:认为|觉得|希望|打算|准备|想))。(?=\2)" => "$1",
+        r"(会)。(?=自动|继续|优先|根据)" => "$1",
+        r"([把将](?:一个|这个|那个|哪些|这些|这份|那份|这段|那段|这几个|那几个)|对于|包括|为了|如果|比如|根据|比较|(?<!变)更|把|让|以及|(?<![平温缓柔饱总])和|正在|都是在|主要是在|没有进行|需要进行|正在进行|[我你他她]们?愿意(?!。请)|我打算|我希望|我们准备|不太|还不够|(?:具备|达到|有)了?一定的|(?:发送|推送|同步|转发|连接|上传|保存)到(?:[我你他她]的)?|[我你他她]们?(?:觉得|认为|想要|希望|打算|需要|准备)|请帮我|麻烦你|我想(?=。(?:请|问|让|把|在|先|再|用|看看|知道|确认|了解))|越来越|能不能|我的建议是)。[ \t]*(?=[\p{Han}\d])" => "$1",
+        r"((?:我|我们|请|可以|打算|准备|想)在|把|让|以及|需要|对于|根据|包括|(?:发送|同步|连接|上传|保存)到(?:[我你他她]的)?)。[ \t]*(?=[-+~/._]*[A-Za-z])" => "$1 ",
+        r"(?<=[A-Za-z0-9+#])。[ \t]*(?=上(?:的|使用|试用|运行|测试|安装|打开|部署)|的(?!确|士)\p{Han})" => " ",
+        r"(?<=\p{Han})。(?=的(?!确|士)\p{Han})|。(?=来进行|来做|去进行|地进行|以及|或者是|和(?:各|其他|那些|这些)|并且还)" => "",
+        r"(?<![好是对行])的。(?=结果|时候|内容|地方|问题|原因|方案|功能|方式|测试|录音|文件|工作|项目)" => "的",
+        r"((?:刚才|刚刚|提到|说过|遇到|看到|需要|推荐|调整|准备|修改|讨论)的)[。，](?=文件|材料|文档|方案|内容|数据|项目|建议|意见|问题|想法|需求)" => "$1",
+        r"(早上|上午|中午|下午|晚上|凌晨)。(?=\d{1,2}[:：点时]|[一二两三四五六七八九十]{1,2}点)" => "$1",
+        r"(今天|明天|后天|周[一二三四五六日天])。(?=(?:早上|上午|中午|下午|晚上|凌晨)(?:\d{1,2}[:：点时]|[一二两三四五六七八九十]{1,2}点))" => "$1",
+        r"(同时|另外|而且|还有|不过|当然|所以)呢?。(?=[\p{Han}A-Za-z])" => "$1，",
+        r"(^|[。！？\n])(请问|我想请问|我想问一下|我想问问)。(?=[\p{Han}A-Za-z])" => "$1$2，",
+        r"(?<=[A-Za-z+#])。(?=吗(?:。|？|\n|$))" => " ",
+        r"(?<=[\p{Han}\d%％‰])。(?=吗(?:。|？|\n|$))" => "",
+        r"(^|[。！？\n])((?:在|今天|昨天|明天|刚才|上周|上午|下午|晚上)[\p{Han} ]{1,16}(?:的路上|的途中|的时候|的过程中|的同时))。(?=我|你|他|她|大家|突然|发现)" => "$1$2，",
+        r"(^|[。！？；，\n])((?:请|麻烦|先把|保留|记得|务必|一定要|尽量|如果|虽然|一方面)[^。！？；，\n]{2,28}?)(?=也别|也不要|也请|也记得|但不要|但是|另一方面)" => "$1$2，",
+        r"((?:备份|保存|复制|导出|下载|检查)(?:好|完|一下)?(?:原始|这些|这份|当前|所有)?(?:文件|资料|记录|数据|文档|代码|附件))(?=(?:不要|别|切勿)(?:删除|删掉|覆盖|修改|发送|上传|转发))" => "$1，",
+        r"((?:周|星期)[一二三四五六日天]|今天|明天|后天|[\d零一二三四五六七八九十两]{1,3}点半?)[，。]?(不对|说错了|我说错了|更正一下)[，。]?(?=(?:应该是|改成|改到|改为)?(?:[本下这]?(?:周|星期)[一二三四五六日天]|今天|明天|后天|[\d零一二三四五六七八九十两]{1,3}点))" => "$1，$2，"
+    );
+    let mut out = String::new();
+    for part in clauses(&s).split_inclusive(['。', '！', '？', '；', ';', '!', '?', '\n']) {
+        let sentence = part.trim_end_matches(['。', '\n']);
+        if !part.ends_with(['！', '？', '；', ';', '!', '?']) && question(sentence) {
+            out.push_str(sentence);
+            out.push('？');
+            if part.ends_with('\n') {
+                out.push('\n');
+            }
+        } else {
+            out.push_str(part);
+        }
+    }
+    paragraphs(out.trim())
+}
+
+fn paragraphs(s: &str) -> String {
+    if s.contains('\n') {
+        return s.to_owned();
+    }
+    let greeting = re!(
+        r"^(尊敬的\p{Han}{2,12}|各位(同事|老师|领导|伙伴)|\p{Han}{1,4}(老师|经理|主任|总监|女士|先生))([，, ]?(大家好|您好|你们好))?[：:！!。，]"
+    );
+    let mut result = String::new();
+    let mut size = 0;
+    let long = s.chars().count() >= 110;
+    let mail = greeting.is_match(s) || s.contains("查收附件");
+    for sentence in s.split_inclusive(['。', '！', '？']) {
+        let n = sentence.chars().count();
+        let topic = re!(r"^(另外|还有|接下来|至于|最后|不过|同时|其次|然后|所以|关于|比如|举个例子|第[一二三四五六七八九])").is_match(sentence);
+        if long && (size >= 55 && topic || size >= 95 && size + n > 155)
+            || mail
+                && size > 0
+                && (greeting
+                    .find(&result)
+                    .is_some_and(|m| m.end() == result.len())
+                    || re!(r"^(此致|顺祝|祝您|感谢(您|各位|大家)的)").is_match(sentence))
+        {
+            result.push_str("\n\n");
+            size = 0;
+        }
+        result.push_str(sentence);
+        size += n;
+    }
+    result
+}
+
+pub(super) fn pauses(text: &str, tokens: &[String], times: &[f32]) -> String {
+    if tokens.len() != times.len()
+        || tokens.concat() != text
+        || text.contains(['“', '”', '「', '」', '"', '\x60'])
+        || times.iter().any(|t| !t.is_finite() || *t < 0.)
+        || times.windows(2).any(|t| t[1] < t[0])
+    {
+        return text.to_owned();
+    }
+    let mut gaps = Vec::new();
+    let mut onsets = Vec::new();
+    let mut last = None;
+    let mut pos = 0;
+    for (word, &time) in tokens.iter().zip(times) {
+        if word.chars().any(char::is_alphanumeric) {
+            let han = re!(r"^\p{Han}$").is_match(word);
+            if let Some((prev, was_han)) = last {
+                let gap = time - prev;
+                if han && was_han && (0.055..=0.55).contains(&gap) {
+                    gaps.push(gap);
+                }
+                if han {
+                    onsets.push((pos, gap));
+                }
+            }
+            last = Some((time, han));
+        }
+        pos += word.len();
+    }
+    gaps.sort_by(f32::total_cmp);
+    let beat = if gaps.len() >= 4 {
+        gaps[gaps.len() / 2]
+    } else {
+        0.20
+    };
+    let mut result = String::new();
+    let mut from = 0;
+    for (pos, gap) in onsets {
+        if gap < (1.8 * beat).max(0.32) {
+            continue;
+        }
+        let left = text[from..pos].trim_end_matches('，');
+        let strong = gap >= (2.5 * beat).max(0.48);
+        let mark = left.len() != pos - from;
+        let a = left
+            .rsplit(['，', '。', '！', '？', '；', '：'])
+            .next()
+            .unwrap_or("");
+        let b = &text[pos..];
+        if !re!(r"\p{Han}$").is_match(a) || re!(r"(请|别|想|要|应该|需要|可以|可能|能|打算|再|就|会|没有|不要|不能|直接|希望|得|去|然后|告诉|通知|提醒|帮|把|请问|如果|认为|觉得|以及|对于|说|是|的)$").is_match(a) { continue; }
+        let cut = if strong && matches!(a,"另外"|"还有"|"最后"|"不过"|"同时") || sequence(a,b) || paired(a,b) { '，' }
+            else if a.chars().count() < 4 { continue }
+            else if re!(r"^(请(先|把|帮|问|在|您|你|大家|确认|检查|回复|看|核对|注意|记得)|麻烦|帮我|让我们|我希望|我想|能不能|你能|别忘|记得)").is_match(b)
+                || strong && mark && re!(r"^(今天|明天|后天|下周|另外|还有|最后|接下来|然后|至于|关于)").is_match(b) { '。' }
+            else if strong && !mark && re!(r"^(我|你|他|她|咱们|大家|用户|系统|团队|公司|现在|目前|这次|这里)").is_match(b)
+                && re!(r"(了|完毕|完成|清楚|没问题|收到|了吗)$").is_match(a) {
+                if a.ends_with('吗') { '？' } else { '。' }
+            } else { continue };
+        result.push_str(left);
+        result.push(cut);
+        from = pos;
+    }
+    result.push_str(&text[from..]);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn punctuation_corpus() {
+        for line in include_str!("punctuation.tsv").lines() {
+            let (source, target) = line.split_once('\t').unwrap();
+            assert_eq!(repair(source), target);
+            assert_eq!(repair(target), target);
+        }
+    }
+
+    #[test]
+    fn punctuation_uses_speaking_rate() {
+        let s = "资料收到了请检查附件。";
+        let words: Vec<_> = s.chars().map(|c| c.to_string()).collect();
+        let times = |delay: f32| {
+            (0..words.len())
+                .map(|i| i as f32 * 0.14 + if i >= 5 { delay } else { 0. })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pauses(s, &words, &times(0.28)), "资料收到了。请检查附件。");
+        for d in [0., f32::NAN, -1.] {
+            assert_eq!(pauses(s, &words, &times(d)), s);
+        }
+    }
+}

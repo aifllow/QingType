@@ -1,0 +1,38 @@
+[package]
+name = "qingyan"
+version = "1.2.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+license = "GPL-3.0-or-later"
+repository = "https://github.com/aifllow/QingType"
+description = "轻言 · QingType，适用于 Ubuntu GNOME 的中文输入法"
+
+[dependencies]
+adw = { package = "libadwaita", version = "0.8", features = ["v1_7"] }
+blake2 = "0.10"
+bzip2 = "0.6"
+fancy-regex = "0.16"
+gdk4-x11 = "0.10"
+gio = "0.21"
+glib = "0.21"
+gtk = { package = "gtk4", version = "0.10", features = ["v4_16"] }
+libc = "0.2"
+matrixmultiply = "0.3"
+regex = "1"
+rmpv = "1"
+roxmltree = "0.21"
+rusqlite = {version = "0.37", features = ["bundled"]}
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sherpa-onnx = "=2.0.4"
+similar = "2"
+tempfile = "3"
+unicode-width = "0.2"
+x11rb = {version = "0.13", features = ["shape"]}
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "symbols"

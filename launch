@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+root=$(dirname "$(readlink -f "$0")")
+bin="$root/target/release/qingyan"
+[ -x "$bin" ] || bin="${XDG_DATA_HOME:-$HOME/.local/share}/qingyan/app/qingyan"
+exec "$bin" "$@"

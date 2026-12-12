@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=QingType Preferences
+Name[zh_CN]=轻言输入法偏好
+Icon=/usr/lib/qingtype/icon.svg
+Exec=/usr/bin/qingtype preferences
+NoDisplay=true
+StartupNotify=true
+Terminal=false

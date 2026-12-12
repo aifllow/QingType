@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=轻言 · QingType
+GenericName=Chinese Input Method
+GenericName[zh_CN]=中文输入法
+Keywords=qingyan;shuangpin;pinyin;voice;双拼;拼音;听写;
+Icon=/usr/lib/qingtype/icon.svg
+Exec=/usr/bin/qingtype welcome
+Terminal=false
+Categories=Settings;
+Actions=Preferences;Lab;
+
+[Desktop Action Preferences]
+Name=Preferences
+Name[zh_CN]=偏好
+Exec=/usr/bin/qingtype preferences
+
+[Desktop Action Lab]
+Name=Dictation Test
+Name[zh_CN]=联测
+Exec=/usr/bin/qingtype lab

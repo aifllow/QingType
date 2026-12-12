@@ -1,0 +1,18 @@
+Package: qingtype
+Version: @VERSION@
+Architecture: amd64
+Maintainer: QingType contributors <552907+aifllow@users.noreply.github.com>
+Section: utils
+Priority: optional
+Homepage: https://github.com/aifllow/QingType
+Installed-Size: @SIZE@
+Depends: ibus, ibus-table, wamerican, libibus-1.0-5, libpinyin15, libpinyin-data,
+ libopencc1.1, libopencc-data, gsettings-desktop-schemas, libadwaita-1-0 (>= 1.7),
+ libgtk-4-1 (>= 4.16), libglib2.0-0t64, libpango-1.0-0, libgdk-pixbuf-2.0-0,
+ librsvg2-common, libcairo-gobject2, libcairo2, libstdc++6 (>= 12), libgcc-s1,
+ libc6 (>= 2.43), pipewire-bin, wget, ca-certificates
+Recommends: xwayland, fonts-noto-cjk
+Description: Chinese input method for IBus on GNOME
+ QingType supports full Pinyin, Xiaohe Shuangpin and mixed Chinese and
+ English input. Optional local dictation and editing models are available
+ from the application.

@@ -1,0 +1,379 @@
+use super::{
+    field::Correction,
+    han, head, rx, tail,
+    words::{Cache, sensitive, validate},
+};
+use crate::config::{Settings, data, lock, read, write};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs::File,
+    hash::{BuildHasher, RandomState},
+    io::Read,
+    sync::LazyLock,
+    time::Instant,
+};
+
+const FILE: &str = "word-habits.json";
+const RESET: &str = ".learning-reset";
+const LIMIT: usize = 64;
+#[derive(Default, Serialize, Deserialize)]
+struct Table {
+    rows: Vec<(String, String, String, u8)>,
+}
+static SNAPSHOT: Cache<Table> = Cache::new();
+fn scope(left: &str, right: &str) -> Option<&'static str> {
+    let (l, r) = (tail(left, 32), head(right, 32));
+    let near = format!("{l} {r}");
+    if sensitive(&near)
+        || private(&near)
+        || rx!(r#"(?i)[\x60“”‘’「」『』《》"@#_/\\=~$%+\[\]{}<>]|[a-z0-9]\.[a-z0-9]"#)
+            .is_match(&near)
+        || rx!(r"[a-zA-Z0-9.\-]$|(?:叫|是我朋友) *$").is_match(l)
+        || rx!(r"^(?:[a-zA-Z0-9-]|\.[a-zA-Z0-9])").is_match(r)
+    {
+        return None;
+    }
+    let (l, r) = (l.trim_end(), r.trim_start());
+    if rx!(r"^(输入法|应用|软件|系统|工具|浏览器|平台|版本|客户端|项目|模型)").is_match(r)
+    {
+        return Some("tool");
+    }
+    let boundary = |c| "，。？！；、：,.:;?!\n".contains(c);
+    let end = r.is_empty() || r.starts_with(boundary);
+    if !end && !rx!(r"^(的|后|了|时|并|和|再|然后|还是|以后)").is_match(r) {
+        return None;
+    }
+    if rx!(r"(安装|运行|测试|使用|升级|打开|下载|启动|切换到|卸载|部署)$").is_match(l)
+    {
+        Some("tool")
+    } else if rx!(r"(处理|排查|跟踪|上报|响应|触发|监听|订阅|捕获|调查|解决)$").is_match(l)
+    {
+        Some("task")
+    } else if rx!(r"(会议|开会|出发|截止|预约|确定|安排|调整|修改|确认)$").is_match(l)
+    {
+        Some("plan")
+    } else if rx!(r"(编辑|保存|导出|备份|上传|同步|查找|删除|发送|查看)$").is_match(l)
+    {
+        Some("file")
+    } else if end && (l.is_empty() || l.ends_with(boundary)) {
+        Some("standalone")
+    } else {
+        None
+    }
+}
+fn private(s: &str) -> bool {
+    rx!(r"(?i)先生|女士|老师|同事|用户|联系|地址|收件人|发给|住在|名叫|叫做|名为|经理|编号|代码名|身份|昵称|姓名|工号|保密|签名|病人|就诊|客户|发票|收款|转账|病历|诊断|(?-u:\b)(?:id|pin|key|user|address|name|email|auth|password)(?-u:\b)").is_match(s)
+}
+fn valid(a: &str, b: &str) -> bool {
+    if a == b || sensitive(a) || sensitive(b) || private(a) || private(b) {
+        return false;
+    }
+    if a.is_ascii() {
+        return a.eq_ignore_ascii_case(b)
+            && rx!(r"^[a-zA-Z]{3,12}$").is_match(b)
+            && crate::keyboard::canonical(b);
+    }
+    let safe = |s: &str| {
+        rx!(r"^[㐀-鿿]{2,5}$").is_match(s)
+            && !rx!(r"[零〇一二三四五六七八九十百千万亿两你我他它她谁们的了吗请]|是否|需要|可以|同意|取消|确定|应该|保证|开启|关闭|打开|关机|禁止|允许|确认|删除|停止|保留|修改|放弃|接受|执行|发送").is_match(s)
+    };
+    a.chars().count() == b.chars().count() && safe(a) && safe(b) && validate("qy", b, a).is_ok()
+}
+fn load() -> Result<Table, String> {
+    let t: Table = read(&data().join(FILE)).map_err(|e| e.to_string())?;
+    if t.rows.len() > LIMIT
+        || t.rows.iter().any(|(a, b, k, n)| {
+            !valid(a, b)
+                || !(2..=8).contains(n)
+                || !matches!(k.as_str(), "task" | "tool" | "file" | "plan" | "standalone")
+        })
+    {
+        return Err("无法读取共享词".into());
+    }
+    Ok(t)
+}
+pub fn habits() -> Vec<(String, String)> {
+    load()
+        .unwrap_or_default()
+        .rows
+        .into_iter()
+        .map(|(a, b, ..)| (a, b))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+fn edit(epoch: Option<&str>, f: impl FnOnce(&mut Table)) -> Result<(), String> {
+    let _lock = lock().map_err(|e| e.to_string())?;
+    let reset = data().join(RESET);
+    if let Some(expected) = epoch {
+        if read::<String>(&reset).map_err(|e| e.to_string())? != expected
+            || !Settings::load().shared()
+        {
+            return Ok(());
+        }
+    } else {
+        write(&reset, &glib::uuid_string_random().as_str()).map_err(|e| e.to_string())?;
+    }
+    let mut t = load()?;
+    f(&mut t);
+    let path = data().join(FILE);
+    if t.rows.is_empty() {
+        if let Err(err) = std::fs::remove_file(path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err.to_string());
+        }
+    } else {
+        write(&path, &t).map_err(|e| e.to_string())?;
+    }
+    SNAPSHOT.clear();
+    Ok(())
+}
+pub fn clear_habits() -> Result<(), String> {
+    edit(None, |t| t.rows.clear())
+}
+pub fn forget_habit(a: &str, b: &str) -> Result<(), String> {
+    edit(None, |t| t.rows.retain(|(x, y, ..)| x != a || y != b))
+}
+pub(super) fn apply(s: &str, left: &str, right: &str, protected: &[&str]) -> String {
+    let t = SNAPSHOT.get(|| load().unwrap_or_default());
+    let mut changes: Vec<_> = vec![];
+    for (a, b, kind, _) in &t.rows {
+        if protected
+            .iter()
+            .any(|w| w.contains(a) || w.contains(b) || a.contains(w) || b.contains(w))
+        {
+            continue;
+        }
+        for (i, _) in s.match_indices(a) {
+            let end = i + a.len();
+            let l = format!("{}{}", tail(left, 32), tail(&s[..i], 32));
+            let r = format!("{}{}", head(&s[end..], 32), head(right, 32));
+            if scope(&l, &r) == Some(kind) {
+                changes.push((i, end, b))
+            }
+        }
+    }
+    changes.sort_unstable();
+    let mut value = s.to_owned();
+    let mut limit = value.len();
+    for (start, end, b) in changes.into_iter().rev() {
+        if end <= limit {
+            value.replace_range(start..end, b);
+            limit = start
+        }
+    }
+    value
+}
+fn compatible(a: &str, b: &str) -> bool {
+    if a.is_ascii() {
+        return true;
+    }
+    static TABLE: LazyLock<String> = LazyLock::new(|| {
+        let mut s = String::new();
+        if let Ok(file) = File::open("/usr/share/ibus-table/data/pinyin_table.txt.bz2") {
+            let _ = bzip2::read::BzDecoder::new(file)
+                .take(2 * 1024 * 1024)
+                .read_to_string(&mut s);
+        }
+        s
+    });
+    fn sounds(c: char) -> Vec<&'static str> {
+        TABLE
+            .split_once(&format!("\n{c}\t"))
+            .and_then(|(_, s)| s.split_once('\t'))
+            .map_or_else(Vec::new, |(s, _)| {
+                s.split_whitespace()
+                    .map(|x| x.trim_end_matches(|c: char| c.is_ascii_digit()))
+                    .collect()
+            })
+    }
+    a.chars()
+        .zip(b.chars())
+        .all(|(a, b)| a == b || sounds(a).iter().any(|s| sounds(b).contains(s)))
+}
+struct Change {
+    old: String,
+    new: String,
+    kind: &'static str,
+    undo: bool,
+    known: bool,
+}
+
+impl Table {
+    fn merge(&mut self, change: Change) {
+        let Change {
+            old,
+            new,
+            kind,
+            undo,
+            known,
+        } = change;
+        if undo {
+            self.rows
+                .retain(|(a, b, k, _)| a != &new || b != &old || k != kind);
+        } else if let Some(i) = self
+            .rows
+            .iter()
+            .position(|(a, _, k, _)| a == &old && k == kind)
+        {
+            let (_, target, _, count) = &mut self.rows[i];
+            if target == &new {
+                *count = (*count + 2).min(8)
+            } else {
+                self.rows.remove(i);
+            }
+        } else if !known && !self.rows.iter().any(|(a, _, k, _)| a == &new && k == kind) {
+            if self.rows.len() == LIMIT {
+                self.rows.remove(0);
+            }
+            self.rows.push((old, new, kind.into(), 2))
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Learner {
+    epoch: String,
+    salt: RandomState,
+    votes: HashMap<u64, Instant>,
+    ready: Vec<Change>,
+}
+impl Learner {
+    pub fn sync(&mut self) {
+        let epoch = read::<String>(&data().join(RESET));
+        if epoch.as_ref().ok() != Some(&self.epoch) {
+            self.epoch = epoch.unwrap_or_default();
+            self.ready.clear();
+            self.votes.clear();
+            SNAPSHOT.clear();
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        !self.ready.is_empty()
+    }
+
+    pub fn flush(&mut self) {
+        let epoch = self.epoch.clone();
+        let mut batch = std::mem::take(&mut self.ready);
+        let _ = std::thread::Builder::new()
+            .name("选词".into())
+            .spawn(move || {
+                batch.retain(|c| compatible(&c.old, &c.new));
+                if !batch.is_empty() {
+                    let _ = edit(Some(&epoch), |table| {
+                        for change in batch {
+                            table.merge(change)
+                        }
+                    });
+                }
+            });
+    }
+
+    pub fn observe(&mut self, proof: Correction, prefs: &Settings) {
+        let Correction {
+            mut old,
+            mut new,
+            mut before,
+            mut after,
+        } = proof;
+        if old == new
+            || super::protected(prefs, &super::words::snapshot())
+                .iter()
+                .any(|s| s.contains(&old) || s.contains(&new))
+        {
+            return;
+        }
+        if old.len() == new.len()
+            && old
+                .chars()
+                .chain(new.chars())
+                .all(|c| han(c) && c.len_utf8() == 3)
+        {
+            let diff: Vec<_> = old
+                .char_indices()
+                .zip(new.chars())
+                .filter_map(|((i, a), b)| (a != b).then_some(i))
+                .collect();
+            let (mut i, mut j) = (diff[0], diff.last().unwrap() + 3);
+            if j - i == 3 {
+                if i >= 3
+                    && scope(
+                        &format!("{before}{}", &old[..i - 3]),
+                        &format!("{}{after}", &old[j..]),
+                    )
+                    .is_some()
+                {
+                    i -= 3
+                } else if j < old.len() {
+                    j += 3
+                }
+            }
+            before.push_str(&old[..i]);
+            after.insert_str(0, &old[j..]);
+            old = old[i..j].into();
+            new = new[i..j].into();
+        }
+        let Some(kind) = scope(&before, &after) else {
+            return;
+        };
+        let forward = valid(&old, &new);
+        if !forward && !valid(&new, &old) {
+            return;
+        }
+        self.sync();
+        self.votes.retain(|_, t| t.elapsed().as_secs() < 600);
+        self.votes.remove(&self.salt.hash_one((&new, &old, kind)));
+        let key = self.salt.hash_one((&old, &new, kind));
+        self.ready
+            .retain(|c| c.kind != kind || c.old != new || c.new != old);
+        if self
+            .ready
+            .iter()
+            .any(|c| c.kind == kind && c.old == old && c.new == new)
+        {
+            return;
+        }
+        let snapshot = SNAPSHOT.get(|| load().unwrap_or_default());
+        let undo = snapshot
+            .rows
+            .iter()
+            .any(|(a, b, k, _)| a == &new && b == &old && k == kind);
+        if !undo && (!forward || self.votes.remove(&key).is_none()) {
+            if self.votes.len() >= LIMIT {
+                self.votes.clear()
+            }
+            if forward {
+                self.votes.insert(key, Instant::now());
+            }
+            return;
+        }
+        let known = snapshot
+            .rows
+            .iter()
+            .any(|(a, _, k, _)| a == &old && k == kind);
+        if self.ready.len() == LIMIT {
+            self.ready.remove(0);
+        }
+        self.ready.push(Change {
+            old,
+            new,
+            kind,
+            undo,
+            known,
+        });
+    }
+}
+#[test]
+fn scopes() {
+    assert_eq!(scope("请处理", "。"), Some("task"));
+    assert_eq!(scope("会议", ""), Some("plan"));
+    assert_eq!(scope("密码是处理", ""), None);
+    assert!(!valid("同意", "统一"));
+    if std::path::Path::new("/usr/share/ibus-table/data/pinyin_table.txt.bz2").exists() {
+        assert!(compatible("时间", "事件"));
+        assert!(!compatible("开门", "关门"));
+    }
+}

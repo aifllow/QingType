@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cargo metadata --locked --offline --format-version=1 --filter-platform x86_64-unknown-linux-gnu |
+perl -MJSON::PP -MFile::Basename -e '
+  use strict;
+  use warnings;
+  local $/;
+  my %groups;
+  for my $pkg (@{decode_json(<STDIN>)->{packages}}) {
+    next unless $pkg->{source};
+    my $dir = dirname($pkg->{manifest_path});
+    opendir my $dh, $dir or die "$dir: $!";
+    my @files = sort grep { /^(?:licen[cs]e|copying|notice|copyright)/i && -f "$dir/$_" } readdir $dh;
+    die "Missing notice for $pkg->{name}" unless @files;
+    for my $file (@files) {
+      open my $fh, "<", "$dir/$file" or die "$file: $!";
+      push @{$groups{scalar <$fh>}}, "$pkg->{name} $pkg->{version} ($pkg->{license})";
+    }
+  }
+  for my $text (sort keys %groups) {
+    print join(", ", @{$groups{$text}}), "\n\n", $text, "\n\n";
+  }
+'
+exec packaging/native-notices

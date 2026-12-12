@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 022
+export LC_ALL=C
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(date -ud 2026-12-13T00:00+08:00 +%s)}
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$PWD/target/deb"}
+printf -v CARGO_ENCODED_RUSTFLAGS '%s\x1f%s\x1f%s' \
+    "--remap-path-prefix=$HOME=/build" \
+    "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src=/vendor" \
+    "--remap-path-prefix=$PWD=/src"
+export CARGO_ENCODED_RUSTFLAGS
+export CC_SHELL_ESCAPED_FLAGS=1
+printf -v CFLAGS '%q ' "-ffile-prefix-map=$HOME=/build" "-ffile-prefix-map=$PWD=/src"
+export CFLAGS CXXFLAGS="$CFLAGS"
+
+[[ $(dpkg --print-architecture) == amd64 ]] || { echo '仅支持 amd64' >&2; exit 1; }
+desktop-file-validate packaging/*.desktop
+mkdir -p dist
+work=$(mktemp -d "$PWD/dist/.build-XXXXXXXX")
+trap 'find "$work" -depth -delete' EXIT
+
+sherpa=sherpa-onnx-v2.0.4-linux-x64-static-lib
+archive="$sherpa.tar.bz2"
+digest=26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed
+if [[ -n ${SHERPA_ONNX_ARCHIVE_DIR:-} ]]; then
+    cp "$SHERPA_ONNX_ARCHIVE_DIR/$archive" "$work/"
+else
+    wget --https-only --tries=3 --timeout=90 -O "$work/$archive" \
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$archive"
+fi
+(cd "$work" && printf '%s  %s\n' "$digest" "$archive" | sha256sum --check)
+tar --no-same-owner -xjf "$work/$archive" -C "$work"
+export SHERPA_ONNX_LIB_DIR="$work/$sherpa/lib"
+
+cargo build --locked --release --bin qingyan
+program="$CARGO_TARGET_DIR/release/qingyan"
+version=$("$program" --version)
+version=${version##* }
+dpkg --validate-version "$version"
+grep -Fq "<version>$version</version>" assets/component.xml.in
+
+root="$work/root"
+app="$root/usr/lib/qingtype"
+doc="$root/usr/share/doc/qingtype"
+install -d "$app" "$doc" "$root/usr/bin" "$root/usr/share/"{ibus/component,applications}
+install -m755 "$program" "$app/qingyan"
+install -m644 assets/icon.svg "$app/"
+ln -s ../lib/qingtype/qingyan "$root/usr/bin/qingtype"
+install -m644 packaging/*.desktop "$root/usr/share/applications/"
+sed 's|@ROOT@|/usr/lib/qingtype|g' assets/component.xml.in > "$root/usr/share/ibus/component/qingyan.xml"
+packaging/notices > "$work/NOTICE.txt"
+test -s "$work/NOTICE.txt"
+install -m644 LICENSE "$doc/copyright"
+ln -s copyright "$doc/LICENSE"
+install -m644 THIRD_PARTY.md Cargo.lock "$work/NOTICE.txt" "$doc/"
+install -Dm644 assets/models.json "$doc/assets/models.json"
+install -Dm644 -t "$doc/packaging" packaging/{notices,native-notices}
+if grep -raqF -e "$PWD/" -e "${CARGO_HOME:-$HOME/.cargo}/" -e "$HOME/.cache/" "$root/usr"; then
+    echo '打包文件中含有本机路径' >&2
+    exit 1
+fi
+
+install -d "$root/DEBIAN"
+size=$(find "$root/usr" -printf '%y %s\n' | awk '{k += $1=="f" ? int(($2+1023)/1024) : 1} END {print k}')
+sed -e "s/@VERSION@/$version/" -e "s/@SIZE@/$size/" packaging/control > "$root/DEBIAN/control"
+(cd "$root" && find usr -type f -print0 | sort -z | xargs -0 md5sum > DEBIAN/md5sums)
+find "$root" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+deb="qingtype_${version}_amd64.deb"
+dpkg-deb --build --root-owner-group --threads-max=2 -Zxz "$root" "$work/$deb"
+(cd "$work" && sha256sum "$deb" > "$deb.sha256")
+mv "$work/"{"$deb","$deb.sha256",NOTICE.txt} dist/
+printf '%s\n' "dist/$deb" "dist/$deb.sha256"

@@ -1,0 +1,43 @@
+window { background: transparent; }
+.strip {
+  --tint: #bcaaff;
+  background:
+    radial-gradient(ellipse 120px 55px at 9% 110%, alpha(var(--tint), .24), transparent),
+    linear-gradient(110deg, #1d1b24, #141318 54%, #1d1c23);
+  color: #dfdde7;
+  padding: 7px 18px 7px 8px;
+  border: 1px solid alpha(var(--tint), .32);
+  border-radius: 99px;
+  box-shadow: inset 0 1px rgba(255,255,255,.11), inset 0 -3px 8px rgba(0,0,0,.18);
+  font-size: 13px;
+}
+@keyframes arrive {
+  from { opacity: .32; transform: translateY(2px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+.arrive { animation: arrive 155ms cubic-bezier(.21,.82,.24,1); }
+.record { --tint: #ff926e; }
+.working { --tint: #ffd3a9; }
+.ready { --tint: #91e2cc; }
+.mark {
+  color: var(--tint);
+  border-radius: 50%;
+  padding: 7px;
+  background: linear-gradient(150deg, alpha(var(--tint), .26), alpha(var(--tint), .04));
+  box-shadow: inset 0 1px alpha(var(--tint), .43), 0 2px 4px rgba(0,0,0,.16);
+}
+.mark image, .mark spinner { min-width: 16px; min-height: 16px; }
+.phase { color: #fff; font-weight: 600; font-size: 14px; }
+.timer { font-size: 14px; font-weight: 550; font-feature-settings: "tnum"; }
+.detail { color: var(--tint); }
+.key {
+  background: linear-gradient(rgba(255,255,255,.13), rgba(255,255,255,.07));
+  color: #fff;
+  font-size: 12px;
+  font-weight: 550;
+  border: 1px solid rgba(255,255,255,.13);
+  border-radius: 7px;
+  padding: 2px 6px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.26);
+}
+separator { background: rgba(255,255,255,.16); margin: 6px 1px; }

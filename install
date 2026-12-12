@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$(readlink -f "$0")")"
+bin=target/release/qingyan
+if [ ! -x "$bin" ] || [ -n "$(find src assets Cargo.toml Cargo.lock -type f ! -name tests.rs -newer "$bin" -print -quit)" ]; then
+    cargo build --locked --release
+fi
+exec "$bin" install "$@"

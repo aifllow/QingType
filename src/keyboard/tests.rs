@@ -1,0 +1,344 @@
+use super::*;
+use std::fs;
+use tempfile::TempDir;
+
+fn sandbox(correct: bool) -> (TempDir, Composer) {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = Settings {
+        correct,
+        semantic: false,
+        use_context: false,
+        ..Settings::default()
+    };
+    let c = Composer::open(prefs, dir.path()).unwrap();
+    (dir, c)
+}
+
+fn type_keys(c: &mut Composer, keys: &str) {
+    for key in keys.as_bytes().chunks(1) {
+        c.edit(std::str::from_utf8(key).unwrap());
+    }
+    assert_eq!(c.raw(), keys);
+}
+
+#[test]
+fn mixed_names_and_boundaries() {
+    let (_dir, mut c) = sandbox(false);
+    for (keys, word) in [
+        ("woysRustxpddma", "我用 Rust 写代码"),
+        ("woyongRustxiedaima", "我用 Rust 写代码"),
+        ("woyongpython3xiedaima", "我用 Python3 写代码"),
+        ("mafanbangwobashujufageiwo", "麻烦帮我把数据发给我"),
+        ("wozenmequbashizhan", "我怎么去巴士站"),
+        ("woyongbashjiaoben", "我用 Bash 脚本"),
+        ("yongBashxiejiaoben", "用 Bash 写脚本"),
+        ("woyongGitHubDesktop", "我用 GitHubDesktop"),
+    ] {
+        c.break_context();
+        type_keys(&mut c, keys);
+        assert_eq!(c.select(0).as_deref(), Some(word), "{keys}");
+    }
+    c.prefs.use_context = true;
+    c.begin_context("我用", "写代码");
+    type_keys(&mut c, "Python");
+    assert_eq!(c.view(true).text, " Python ");
+    assert_eq!(c.view(true).start, 1);
+    assert_eq!(c.select(0).unwrap(), " Python ");
+    c.begin_context("/tmp/中文", "文件");
+    type_keys(&mut c, "Python");
+    assert_eq!(c.select(0).unwrap(), "Python");
+}
+
+#[test]
+fn periods_preserve_chinese_and_addresses() {
+    let (_dir, mut c) = sandbox(true);
+    for raw in ["han", "dan", "sun", "long", "nihao", "www", "http"] {
+        type_keys(&mut c, raw);
+        assert_eq!(
+            c.starts_literal('.'),
+            matches!(raw, "www" | "http"),
+            "{raw}"
+        );
+        assert_eq!(c.starts_literal(':'), raw == "http", "{raw}");
+        c.clear();
+    }
+    if std::path::Path::new("/usr/share/dict/american-english").exists() {
+        type_keys(&mut c, "abc");
+        assert!(c.starts_literal('1'));
+        c.clear();
+        type_keys(&mut c, "jane");
+        assert!(c.starts_literal('.'));
+    }
+}
+
+#[test]
+fn edit_raw_even_when_previewed() {
+    let (_dir, mut c) = sandbox(false);
+    for (raw, left) in [
+        ("nihaoPython3", "nihao"),
+        ("woyongGitHubDesktop", "woyong"),
+        ("woyongRustxiedaima", "woyongRustxiedai"),
+        ("xi'an", "xi'"),
+        ("nihaoshijie", "nihaoshi"),
+        ("nihcuijp", "nihcui"),
+        ("bashou", "ba"),
+    ] {
+        c.clear();
+        type_keys(&mut c, raw);
+        c.by_syllable("Left");
+        assert_eq!(c.cursor, left.len(), "{raw}");
+        c.by_syllable("Right");
+        assert_eq!(c.cursor, raw.len(), "{raw}");
+        c.by_syllable("BackSpace");
+        assert_eq!(c.raw(), left);
+    }
+    c.clear();
+    type_keys(&mut c, "shi");
+    let first: Vec<_> = c.choices.iter().take(10).map(|c| c.text.clone()).collect();
+    for _ in 0..5 {
+        c.move_by(5);
+    }
+    assert!(c.pos >= 20);
+    assert_eq!(
+        first,
+        c.choices
+            .iter()
+            .take(10)
+            .map(|c| c.text.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(candidate_index(7, 2), Some(7));
+    assert_eq!(candidate_index(7, 7), Some(7));
+    assert_eq!(candidate_index(7, 10), None);
+    assert_eq!(abbreviate("一二三四五六七八九十", 14), "一二三…八九十");
+}
+
+#[test]
+fn long_windows_and_native_selection() {
+    let (_dir, mut c) = sandbox(false);
+    let keys = "nihcuijp".repeat(MAX_KEYS / 8);
+    c.keys = keys.clone();
+    c.cursor = keys.len();
+    c.refresh();
+    assert_eq!(c.view(true).text, "你好世界".repeat(MAX_KEYS / 8));
+    c.edit("a");
+    c.edit("Left");
+    assert_eq!(c.view(true).text, keys);
+    assert_eq!(c.cursor, MAX_KEYS - 1);
+    c.clear();
+    let sentence = "jbtmzcuhjkgogsyrdeuihzkjjmhfdorfzdpcbuhdyzjigehdzizdccdiuhfhfgvg";
+    type_keys(&mut c, sentence);
+    let expected = "今天早上经过公园的时候看见很多人在跑步还有几个孩子在草地上放风筝";
+    assert_eq!(c.choices[0].text, expected);
+    let pos = c
+        .choices
+        .iter()
+        .position(|item| item.text == "今天")
+        .unwrap();
+    assert!(c.select(pos).is_none());
+    assert_eq!(c.raw(), sentence);
+    assert_eq!(c.prefix(), "今天");
+    assert_eq!(c.select(0).unwrap(), expected);
+}
+
+#[test]
+fn corrections_never_learn_or_change_raw_keys() {
+    let (dir, mut c) = sandbox(true);
+    for (raw, corrected, expected) in [
+        ("mingtianxaiwu", "mingtianxiawu", "明天下午"),
+        ("jintiam", "jintian", "今天"),
+        ("xitongsezhi", "xitongshezhi", "系统设置"),
+        ("nihaoo", "nihao", "你好"),
+        ("nihcujip", "nihcuijp", "你好世界"),
+        ("uurufz", "uurufa", "输入法"),
+        ("uurfa", "uurufa", "输入法"),
+        ("uurrufa", "uurufa", "输入法"),
+        (
+            "qingquerenhuiyishijina",
+            "qingquerenhuiyishijian",
+            "请确认会议时间",
+        ),
+    ] {
+        type_keys(&mut c, raw);
+        let idx = c
+            .choices
+            .iter()
+            .take(PAGE)
+            .position(|x| x.corrected == corrected)
+            .unwrap_or_else(|| panic!("{raw}: {:?}", c.choices));
+        assert_eq!(c.select(idx).unwrap(), expected);
+    }
+    for (raw, word) in [
+        ("dcjxgeiwofaxiaoxi", "到家给我发消息"),
+        ("zhoumoqunawj", "周末去哪玩"),
+    ] {
+        type_keys(&mut c, raw);
+        let idx = c
+            .choices
+            .iter()
+            .take(PAGE)
+            .position(|x| x.text == word)
+            .unwrap();
+        assert!(idx > 0);
+        assert!(c.choices[idx].corrected.contains('\''));
+        assert_eq!(c.select(idx).unwrap(), word);
+    }
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn corrections_follow_context_and_can_be_forgotten() {
+    let (dir, mut c) = sandbox(false);
+    type_keys(&mut c, "womenchulishijian");
+    assert_eq!(c.select(1).unwrap(), "我们处理事件");
+    c.memory = Memory::new(dir.path());
+    for (raw, word) in [
+        ("womfiuliuijm", "我们处理事件"),
+        ("mktmiuliuijm", "明天处理事件"),
+        ("huiyishijian", "会议时间"),
+        ("hvyiuijm", "会议时间"),
+        ("uijm", "时间"),
+        ("womfiuliuijm", "我们处理事件"),
+    ] {
+        c.clear();
+        c.break_context();
+        type_keys(&mut c, raw);
+        assert_eq!(c.choices[0].text, word);
+    }
+    assert!(c.forget());
+    assert_eq!(c.choices[0].text, "我们处理时间");
+    c.clear();
+    type_keys(&mut c, "mktmiuliuijm");
+    assert_eq!(c.choices[0].text, "明天处理时间");
+}
+
+#[test]
+fn partial_and_private_choices_are_not_saved() {
+    let (dir, mut c) = sandbox(false);
+    type_keys(&mut c, "lishishijian");
+    let pos = c
+        .choices
+        .iter()
+        .position(|item| item.text == "历史")
+        .unwrap();
+    assert!(c.select(pos).is_none());
+    c.clear();
+    c.transient = true;
+    type_keys(&mut c, "shijian");
+    assert_eq!(c.select(1).unwrap(), "事件");
+    let private = Part {
+        keys: "mima".into(),
+        text: "密码".into(),
+        mode: Mode::Full,
+    };
+    assert!(!c.memory.record(&[private], true, "", "", ""));
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn linked_fragments_survive_reopen_without_storing_a_sentence() {
+    let (dir, mut c) = sandbox(false);
+    let word = "测试报告".repeat(4);
+    let keys = "ceuibcgc".repeat(4);
+    let full = "ceshibaogao".repeat(4);
+    let hint = "ce shi bao gao ".repeat(4);
+    let part = Part {
+        keys: keys.clone(),
+        text: word.clone(),
+        mode: Mode::Double,
+    };
+    assert!(c.memory.record(&[part], true, "", &hint, ""));
+    let data = fs::read(dir.path().join("choices.json.sqlite3")).unwrap();
+    for private in [&keys, &word, &full] {
+        assert!(!data.windows(private.len()).any(|b| b == private.as_bytes()));
+    }
+    let mut reopened = Memory::new(dir.path());
+    assert_eq!(reopened.lookup(&full, "", &hint), [word.as_str()]);
+    assert!(reopened.forget(&full, &word, "", &hint));
+    assert!(Memory::new(dir.path()).lookup(&keys, "", &hint).is_empty());
+}
+
+#[test]
+fn two_deliberate_changes_reverse_a_strong_choice() {
+    let (_dir, mut c) = sandbox(false);
+    let select = |c: &mut Composer, word: &str| {
+        let item = Part {
+            keys: "uijm".into(),
+            text: word.into(),
+            mode: Mode::Double,
+        };
+        assert!(c.memory.record(&[item], true, "", "shi jian", ""));
+        c.memory.lookup("shijian", "", "shi jian")[0].clone()
+    };
+    for _ in 0..9 {
+        assert_eq!(select(&mut c, "事件"), "事件");
+    }
+    assert_eq!(select(&mut c, "时间"), "事件");
+    c.break_context();
+    assert_eq!(select(&mut c, "时间"), "事件");
+    assert_eq!(select(&mut c, "时间"), "时间");
+}
+
+#[test]
+fn sensitive_neighbour_disables_recall_and_writes() {
+    let (dir, mut c) = sandbox(false);
+    type_keys(&mut c, "shijian");
+    assert_eq!(c.select(1).unwrap(), "事件");
+    let db = dir.path().join("choices.json.sqlite3");
+    let saved = fs::read(&db).unwrap();
+    c.prefs.use_context = true;
+    for (left, right) in [
+        ("请输入密码：", ""),
+        ("", " 是验证码"),
+        ("", " password"),
+        ("密钥", "内容"),
+    ] {
+        c.begin_context(left, right);
+        assert!(c.literal_context);
+        assert_eq!(c.preceding(), "");
+        type_keys(&mut c, "shi");
+        c.break_context();
+        assert!(c.literal_context);
+        for key in ["j", "i", "a", "n"] {
+            c.edit(key);
+        }
+        assert_eq!(c.choices[0].text, "时间");
+        assert!(!c.personalized && !c.forget());
+        c.select(1).unwrap();
+        assert_eq!(fs::read(&db).unwrap(), saved);
+    }
+    c.prefs.use_context = false;
+    assert!(!c.literal_context);
+    type_keys(&mut c, "shijian");
+    assert_eq!(c.choices[0].text, "事件");
+}
+
+#[test]
+fn replacement_remains_private_until_commit() {
+    let (dir, mut c) = sandbox(false);
+    c.replacing = true;
+    type_keys(&mut c, "shijian");
+    c.break_context();
+    assert!(c.replacing);
+    assert_eq!(c.select(1).unwrap(), "事件");
+    assert!(!c.replacing);
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn repeated_separators_remain_editable_without_a_native_search() {
+    let (_dir, mut c) = sandbox(false);
+    let raw = "n".to_owned() + &"'".repeat(128);
+    type_keys(&mut c, &raw);
+    assert!(c.hint.is_empty());
+    assert_eq!(c.choices.len(), 1);
+    assert_eq!(c.select(0), Some(raw));
+    type_keys(&mut c, "xi''an");
+    c.edit("Home");
+    for _ in 0..2 {
+        c.edit("Right");
+    }
+    c.edit("Delete");
+    assert_eq!(c.raw(), "xi'an");
+    assert_eq!(c.select(0).unwrap(), "西安");
+}

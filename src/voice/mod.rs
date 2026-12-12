@@ -1,0 +1,463 @@
+use crate::{
+    config::{Settings, runtime},
+    text,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+};
+
+macro_rules! fancy {
+    ($pattern:literal) => {{
+        static PATTERN: std::sync::LazyLock<fancy_regex::Regex> =
+            std::sync::LazyLock::new(|| fancy_regex::Regex::new($pattern).unwrap());
+        &*PATTERN
+    }};
+}
+
+mod capture;
+mod decode;
+mod draft;
+mod evidence;
+mod guard;
+mod punctuation;
+
+pub use decode::worker;
+pub use punctuation::repair;
+
+const RATE: usize = 16_000;
+const SMALL: &str = "qwen2.5-1.5b-instruct-q4_k_m.gguf";
+const LARGE: &str = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
+
+pub fn available(name: &str) -> bool {
+    let root = runtime();
+    match name {
+        "fast" => root.join(SMALL).is_file(),
+        "quality" => root.join(LARGE).is_file(),
+        "sense" => decode::STREAM
+            .into_iter()
+            .chain(["tokens.txt", "model.int8.onnx"])
+            .all(|p| root.join(p).is_file()),
+        "qwen06" | "qwen17" => {
+            let base = root.join(format!("asr-{}", &name[4..]));
+            [
+                "conv_frontend.onnx",
+                "encoder.int8.onnx",
+                "decoder.int8.onnx",
+                "tokenizer/merges.txt",
+                "tokenizer/vocab.json",
+                "tokenizer/tokenizer_config.json",
+            ]
+            .iter()
+            .all(|p| base.join(p).is_file())
+        }
+        _ => false,
+    }
+}
+
+fn slot(mib: usize) -> Option<File> {
+    let mem = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let available = mem.lines().find_map(|s| {
+        s.strip_prefix("MemAvailable:")?
+            .split_whitespace()
+            .next()?
+            .parse::<usize>()
+            .ok()
+    });
+    if available.is_some_and(|n| n < mib * 1024) {
+        return None;
+    }
+    for (kind, limit) in [("memory", 1.), ("cpu", 30.)] {
+        let psi = fs::read_to_string(format!("/proc/pressure/{kind}")).unwrap_or_default();
+        if psi
+            .strip_prefix("some avg10=")
+            .and_then(|s| s.split_whitespace().next()?.parse::<f32>().ok())
+            .is_some_and(|v| v >= limit)
+        {
+            return None;
+        }
+    }
+    let lock = File::open(runtime()).ok()?;
+    lock.try_lock().ok()?;
+    Some(lock)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Segment {
+    raw: String,
+    prepared: String,
+    forced: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Message {
+    Level { keep: usize, volume: u8, idle: u32 },
+    Partial(String),
+    Segment { end: usize, part: Segment },
+    Checking,
+    Done(bool, Vec<(usize, String)>),
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Level(u8, u32),
+    Partial(String),
+    Commit(String),
+    Preview {
+        raw: String,
+        text: String,
+        busy: bool,
+    },
+    Finished {
+        raw: String,
+        text: String,
+        pcm: Option<Vec<u8>>,
+        notice: String,
+    },
+    Error(String),
+}
+
+#[derive(Default)]
+struct Control {
+    state: AtomicU8,
+    sample: Mutex<Option<Vec<u8>>>,
+}
+
+impl Control {
+    fn cancelled(&self) -> bool {
+        self.state.load(Ordering::Acquire) == 2
+    }
+}
+
+pub struct Recording {
+    pub events: Receiver<Event>,
+    control: Arc<Control>,
+}
+
+impl Recording {
+    fn run(f: impl FnOnce(Arc<Control>, Sender<Event>) + Send + 'static) -> Self {
+        let (tx, events) = mpsc::channel();
+        let control = Arc::new(Control::default());
+        let job = control.clone();
+        let sender = tx.clone();
+        let result = thread::Builder::new()
+            .name("听写".into())
+            .spawn(move || f(job, sender));
+        if result.is_err() {
+            let _ = tx.send(Event::Error("系统繁忙".into()));
+        }
+        Self { events, control }
+    }
+
+    pub fn stop(&self) {
+        self.control.state.fetch_max(1, Ordering::Release);
+    }
+    pub fn cancel(&self) {
+        self.control.state.store(2, Ordering::Release);
+    }
+
+    pub fn take_pcm(&self) -> Option<Vec<u8>> {
+        if let Some(raw) = self.control.sample.lock().ok()?.take() {
+            return Some(raw);
+        }
+        self.events.try_iter().find_map(|e| match e {
+            Event::Finished { pcm, .. } => pcm,
+            _ => None,
+        })
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+pub fn start(settings: &Settings, test: bool, before: &str, after: &str) -> io::Result<Recording> {
+    if !available("sense") {
+        return Err(io::Error::other("未安装听写模型"));
+    }
+    let input = capture::Input::open(settings.voice_seconds)?;
+    Ok(listen(settings.clone(), input, test, before, after))
+}
+
+pub fn replay(settings: &Settings, file: &Path) -> io::Result<Recording> {
+    if !available("sense") {
+        return Err(io::Error::other("未安装听写模型"));
+    }
+    Ok(listen(
+        settings.clone(),
+        capture::Input::wav(file)?,
+        false,
+        "",
+        "",
+    ))
+}
+
+pub fn edit(text: &str, settings: &Settings, before: &str) -> Recording {
+    let raw = text.to_owned();
+    let previous = if settings.use_context {
+        before.to_owned()
+    } else {
+        String::new()
+    };
+    let preference = settings.voice_model.clone();
+    Recording::run(move |control, tx| {
+        let basic = repair(&raw);
+        let text = draft::refine(&basic, &previous, &preference, &control, false);
+        if !control.cancelled() {
+            let _ = tx.send(Event::Finished {
+                raw,
+                text,
+                pcm: None,
+                notice: String::new(),
+            });
+        }
+    })
+}
+
+fn listen(
+    mut prefs: Settings,
+    input: capture::Input,
+    test: bool,
+    before: &str,
+    after: &str,
+) -> Recording {
+    if test {
+        prefs.voice_direct = false;
+    }
+    let (before, after) = if prefs.use_context && !prefs.voice_direct {
+        (before.to_owned(), after.to_owned())
+    } else {
+        Default::default()
+    };
+    Recording::run(move |control, tx| {
+        let mut session = Session {
+            prefs,
+            before,
+            after,
+            tx,
+            control,
+            checking: false,
+            constrained: false,
+            pcm: test.then(Vec::new),
+            parts: vec![],
+            reviewed: vec![],
+            draft: None,
+            stable: String::new(),
+            provisional: false,
+            committed: false,
+        };
+        let result = capture::record(input, &mut session);
+        if session.cancelled() {
+            return;
+        }
+        match result {
+            Err(e) if session.parts.is_empty() => session.send(Event::Error(e.to_string())),
+            Err(_) => session.finish("识别中断，已保留前文".into()),
+            Ok(notice) => session.finish(notice),
+        }
+    })
+}
+
+struct Session {
+    prefs: Settings,
+    before: String,
+    after: String,
+    tx: Sender<Event>,
+    control: Arc<Control>,
+    checking: bool,
+    constrained: bool,
+    committed: bool,
+    pcm: Option<Vec<u8>>,
+    parts: Vec<Segment>,
+    reviewed: Vec<(usize, String)>,
+    draft: Option<draft::Background>,
+    stable: String,
+    provisional: bool,
+}
+
+fn join(mut a: String, b: &str) -> String {
+    if a.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && b.starts_with(|c: char| c.is_ascii_alphanumeric())
+    {
+        a.push(' ');
+    }
+    a.push_str(b);
+    a
+}
+
+impl Session {
+    fn cancelled(&self) -> bool {
+        self.control.cancelled()
+    }
+    fn stopped(&self) -> bool {
+        self.control.state.load(Ordering::Acquire) != 0
+    }
+    fn send(&self, e: Event) {
+        if !self.cancelled() {
+            let _ = self.tx.send(e);
+        }
+    }
+    fn shed_load(&mut self) {
+        self.constrained = true;
+        self.draft = None;
+    }
+    fn space(&self, s: String) -> String {
+        if self.prefs.spacing && self.prefs.style != "raw" {
+            text::space(&s, "", "")
+        } else {
+            s
+        }
+    }
+    fn raw(&self) -> String {
+        self.parts
+            .iter()
+            .fold(String::new(), |a, p| join(a, &p.raw))
+    }
+
+    fn basic(&self) -> String {
+        let mut text = String::new();
+        let mut forced = false;
+        let smart = self.prefs.style == "smart";
+        for (id, part) in self.parts.iter().enumerate() {
+            if smart && forced && text.ends_with('。') {
+                text.pop();
+            }
+            let first = if smart { &part.prepared } else { &part.raw };
+            let phrase = self
+                .reviewed
+                .iter()
+                .find(|(i, _)| *i == id)
+                .map_or(first, |(_, s)| s);
+            text = join(text, phrase);
+            forced = part.forced;
+        }
+        match self.prefs.style.as_str() {
+            "smart" => text::smart(&repair(&text), &self.prefs, &self.before, &self.after),
+            "clean" => self.space(punctuation::clean(&text)),
+            _ => text,
+        }
+    }
+
+    fn preview(&mut self) {
+        if let Ok(mut sample) = self.control.sample.lock()
+            && self.pcm.is_some()
+        {
+            *sample = self.pcm.take();
+        }
+        self.send(Event::Preview {
+            raw: self.raw(),
+            text: self.stable.clone(),
+            busy: true,
+        });
+    }
+
+    fn handle(&mut self, msg: Message) {
+        match msg {
+            Message::Level { volume, idle, .. } => {
+                self.send(Event::Level(volume, idle));
+                if !self.provisional
+                    && let Some(job) = &mut self.draft
+                    && let Some(early) = job.preview(&self.stable)
+                {
+                    self.send(Event::Partial(early));
+                }
+            }
+            Message::Partial(s) => {
+                self.provisional = !s.is_empty();
+                self.send(Event::Partial(join(self.stable.clone(), &self.space(s))))
+            }
+            Message::Segment { part, .. } if self.prefs.voice_direct => {
+                let text = if self.prefs.style == "raw" {
+                    part.raw
+                } else {
+                    self.space(punctuation::clean(&part.raw))
+                };
+                self.send(Event::Commit(text));
+                self.committed = true;
+            }
+            Message::Segment { part, .. } => {
+                self.provisional = false;
+                let forced = part.forced;
+                self.parts.push(part);
+                self.stable = self.basic();
+                let shown = if forced {
+                    self.stable.trim_end_matches('。')
+                } else {
+                    &self.stable
+                };
+                self.send(Event::Partial(shown.to_owned()));
+                if self.prefs.live_edit
+                    && self.prefs.style == "smart"
+                    && self.prefs.asr == "sense"
+                    && !self.constrained
+                    && !self.stopped()
+                    && !forced
+                {
+                    self.draft = draft::Background::start(
+                        &self.stable,
+                        &self.before,
+                        &self.prefs.voice_model,
+                    );
+                }
+            }
+            Message::Checking => {
+                self.checking = true;
+                self.preview();
+            }
+            Message::Done(..) => unreachable!(),
+        }
+    }
+
+    fn review(&mut self, edits: Vec<(usize, String)>) {
+        if !edits.is_empty() {
+            self.reviewed = edits;
+            self.stable = self.basic();
+        }
+    }
+
+    fn finish(mut self, notice: String) {
+        if self.parts.is_empty() && !self.committed {
+            self.send(Event::Error(if notice.is_empty() {
+                "没听清，请再说一次".into()
+            } else {
+                notice
+            }));
+            return;
+        }
+        let mut text = self.stable.clone();
+        let preference = self.prefs.voice_model.clone();
+        if !self.constrained
+            && self.prefs.style == "smart"
+            && draft::needed(&text, &preference, !self.before.is_empty())
+        {
+            self.preview();
+            let improved = if let Some(job) = self.draft.take().filter(|job| job.matches(&text)) {
+                job.finish(&self.control)
+            } else {
+                draft::refine(&text, &self.before, &preference, &self.control, true)
+            };
+            if improved != text {
+                text = text::smart(&improved, &self.prefs, &self.before, &self.after);
+            }
+        }
+        if let Ok(mut sample) = self.control.sample.lock() {
+            let pcm = self.pcm.take().or_else(|| sample.take());
+            self.send(Event::Finished {
+                raw: self.raw(),
+                text,
+                pcm,
+                notice,
+            });
+        }
+    }
+}

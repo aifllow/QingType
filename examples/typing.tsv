@@ -1,0 +1,32 @@
+双拼	nihc	space	你好	
+双拼	jbtm	space	今天	
+双拼	hvyijiyc	space	会议纪要	
+双拼	qkbawfjmfagwwo	space	请把文件发给我	
+双拼	womfyiqiquiifjba	space	我们一起去吃饭吧	
+全拼	nihao	space	你好	
+全拼	xi'an	space	西安	
+全拼	jintianxiawuyoukongma	space	今天下午有空吗	
+全拼	qingquerenhuiyishijian	space	请确认会议时间	
+全拼	woxiangmingtianxiawusandiankaigehui	space	我想明天下午三点开个会	
+混输	woysPythonxpddma	space	我用 Python 写代码	
+混输	woyongpythonxiedaima	space	我用 Python 写代码	
+混输	woyongPython3xiedaima	space	我用 Python3 写代码	
+混输	wozdUbuntuuhceui	space	我在 Ubuntu 上测试	
+混输	baJSONzhuanchengSQL	space	把 JSON 转成 SQL	
+混输	woysRustxpddma	space	我用 Rust 写代码	
+混输	wozaiVSCodebiancheng	space	我在 VSCode 编程	
+混输	woyongGitHubDesktop	space	我用 GitHubDesktop	
+混输	woaiLinux	space	我爱 Linux	
+编辑	nihxc<Left><BackSpace>	space	你好	7:raw:nihc
+编辑	nihaox<Left><Delete>	space	你好	8:raw:nihao
+编辑	xian<Tab><Tab>	space	西安	5:active:full 6:active:double
+编辑	shijian<Down>	space	事件	8:pos:1
+编辑	shijian<Page_Down><Page_Up>	space	时间	8:pos:5 9:pos:0
+编辑	lishishijian<3><Home><BackSpace>	space	历史事件	13:prefix:历史 15:keys:lishishijian
+编辑	nihaoshijie<4>	space	你好世界	12:prefix:你好
+编辑	wozaiLinux	Return	wozaiLinux	
+长句	jintianxiawuyoukongmaqingbawenjianfageiwobangwojianchayixiadaimamingtianxiawuwudiankaihuiwoxiangshishizhegegongneng	space	今天下午有空吗请把文件发给我帮我检查一下代码明天下午五点开会我想试试这个功能	
+长句	jbtmxxwuyzksmaqkbawfjmfagwwobhwojmiayixxddmamktmxxwuwudmkdhvwoxluiuivegegsngqkdakdxitsueviwozdceuiyuybuibp	space	今天下午有空吗请把文件发给我帮我检查一下代码明天下午五点开会我想试试这个功能请打开系统设置我在测试语音识别	
+长句	nihcuijpnihcuijpnihcuijpnihcuijpnihcuijpnihcuijpnihcuijpnihcuijpnihcuijpnihcuijpnihcuijpnihcuijpnihcuijpnihcuijp	space	你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界	
+长句	jintianxiawuyoukongmaqingbawenjianfageiwobangwojianchayixiadaimamingtianxiawuwudiankaihuiwoxiangshishizhegegongneng	Escape		
+长句	jbtmxxwuyzksmaqkbawfjmfagwwobhwojmiayixxddmamktmxxwuwudmkdhvwoxluiuivegegsngqkdakdxitsueviwozdceuiyuybuibp	Return	jbtmxxwuyzksmaqkbawfjmfagwwobhwojmiayixxddmamktmxxwuwudmkdhvwoxluiuivegegsngqkdakdxitsueviwozdceuiyuybuibp	
