@@ -2,7 +2,7 @@ name: SenseVoice
 on:
   push:
     branches: [main]
-    paths: [assets/models.json, 'lexicon/v2/**', 'src/voice/**', 'src/text/**', examples/quality/voice, .github/workflows/voice.yml]
+    paths: [assets/models.json, 'lexicon/v2/**', 'src/voice/**', 'src/text/**', examples/quality/voice, .github/workflows/voice.yml, .github/workflows/promote.yml]
   workflow_dispatch:
 
 permissions:
