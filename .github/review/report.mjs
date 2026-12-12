@@ -113,10 +113,13 @@ export function metrics(text) {
   const samples = [...text.matchAll(/([a-z]+|公共词库)　\d+ 条　首选 (\d+)\/(\d+)　前五 (\d+)\/\d+/g)]
   const total = col => samples.reduce((sum, m) => sum + Number(m[col]), 0)
   const stats = text.match(/(\d+) 条\s+(\d+) 键\s+P95 ([\d.]+) ms\s+P99 ([\d.]+) ms\s+峰值 RSS ([\d.]+) MiB/)
+  const learning = [...text.matchAll(/(个人选词|其中写入) (\d+) 次\s+P50 [\d.]+ ms\s+P95 ([\d.]+) ms\s+P99 ([\d.]+) ms\s+最长 ([\d.]+) ms/g)]
   const correction = text.match(/成稿准确率 ([\d.]+%（\d+\/\d+）)\s+误改率 ([\d.]+%（\d+\/\d+）)/)
   return [
     samples.length && `- 词库抽测　首选 ${total(2)}/${total(3)}　前五 ${total(4)}/${total(3)}`,
     stats && `- ${stats[2]} 次按键　P95 ${stats[3]} ms　P99 ${stats[4]} ms　峰值内存 ${stats[5]} MiB`,
+    ...learning.map(([, label, count, p95, p99, max]) =>
+      `- ${label} ${count} 次　P95 ${p95} ms　P99 ${p99} ms　最长 ${max} ms`),
     correction && `- 文字纠错　成稿准确率 ${correction[1]}　误改率 ${correction[2]}`
   ].filter(Boolean).join('\n')
 }

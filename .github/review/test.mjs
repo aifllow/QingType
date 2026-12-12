@@ -54,6 +54,7 @@ test('区分扩词、删除、同音替换、词频与语境规则', () => {
   assert.deepEqual(compare(old, next).counts,[1,1,1,2,2])
   assert.equal(compare(next,next).rows.length,0)
   assert.match(metrics('公共词库　3128 条　首选 61/64　前五 64/64\nchemistry　3 条　首选 1/3　前五 3/3'),/首选 62\/67/)
+  assert.match(metrics('其中写入 123 次　P50 0.1 ms　P95 1.4 ms　P99 3.1 ms　最长 4.0 ms'),/其中写入 123 次.*最长 4.0 ms/)
   assert.equal(metrics('没有统计数据'),'')
 })
 
