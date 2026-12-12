@@ -6,13 +6,16 @@ reject() {
     exit 1
 }
 
-[[ $GITHUB_REF == refs/heads/main && $GITHUB_EVENT_NAME == workflow_dispatch &&
-   $CANDIDATE =~ ^[a-f0-9]{40}$ && $CANDIDATE == "$GITHUB_SHA" &&
-   $CANDIDATE == "$(git rev-parse HEAD)" ]] || reject '请从 main 选择已审核的完整提交号'
-[[ $APPROVED == true && $REVIEW != *[[:cntrl:]]* &&
-   ${#REVIEW} -le 240 && ${#REVIEW} -ge 12 ]] || reject '请填写审核记录并确认发布'
-[[ ${REVIEW//[[:space:]]/} =~ [[:alnum:]]{2} ]] || reject '审核记录不能为空'
-printf '审核提交 %s\n发布人 %s\n审核记录 %s\n' "$CANDIDATE" "$GITHUB_ACTOR" "$REVIEW"
+[[ $GITHUB_REF == refs/heads/main && $CANDIDATE =~ ^[a-f0-9]{40}$ &&
+   $CANDIDATE == "$GITHUB_SHA" && $CANDIDATE == "$(git rev-parse HEAD)" ]] ||
+    reject '待审版本与当前提交不符'
+if [[ ${1:-} != --checks ]]; then
+    [[ $GITHUB_EVENT_NAME == issue_comment && $GITHUB_ACTOR == aifllow &&
+       $GITHUB_TRIGGERING_ACTOR == aifllow && $APPROVED == true &&
+       $REVIEW =~ ^https://github.com/aifllow/QingType/issues/[0-9]+#issuecomment-[0-9]+$ ]] ||
+        reject '需要仓库所有者在对应报告下确认'
+    printf '审核提交 %s\n发布人 %s\n审核记录 %s\n' "$CANDIDATE" "$GITHUB_ACTOR" "$REVIEW"
+fi
 
 passed() {
     local workflow=$1 checks run
@@ -59,4 +62,10 @@ if git show-ref --verify --quiet refs/remotes/origin/lexicon-stable; then
     versions "$previous" | jq -es --argjson new "$current" '
         add | to_entries | all(.[]; $new[.key] >= .value)' >/dev/null || reject '拒绝降级或删除词库'
 fi
-echo "previous=$previous" >>"$GITHUB_OUTPUT"
+[[ -n $previous ]] || reject '找不到已发布的词库'
+git diff --quiet "$previous" HEAD -- "$root/latest.json" "$root/industry/catalog.json" &&
+    reject '词库没有更新'
+if [[ ${1:-} != --checks ]]; then
+    [[ $previous == "$BASE" ]] || reject '稳定版已变化'
+    echo "previous=$previous" >>"$GITHUB_OUTPUT"
+fi

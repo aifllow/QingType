@@ -1,0 +1,22 @@
+name: 审核流程自检
+on:
+  pull_request:
+    paths: ['.github/review/**', '.github/workflows/*.yml', 'examples/words/watch', 'packaging/promote-dictionary']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 核对报告与审批权限
+        run: |
+          node --test .github/review/test.mjs
+          for file in .github/review/{replay,verify} examples/words/watch packaging/promote-dictionary; do
+            bash -n "$file"
+          done

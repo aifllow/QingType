@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+sha256sum --check --strict packaging/approved.sha256
+git add -- lexicon/v2
+rev=$(jq -er .version lexicon/v2/latest.json)
+cargo run --release --locked --example build_words -- --fetch
+cargo run --release --locked --example lexicon -- "$rev" dist/research15/words.json examples/words/score.json
+git diff --exit-code --quiet -- lexicon/v2
+base=lexicon/v2/industry
+rev=$(jq -er 'map(.version) | unique | select(length==1) | first' "$base/catalog.json")
+cargo run --release --locked --example industry -- check "$rev" "$RUNNER_TEMP/raw" "$base"
+cargo test --release --locked --all-targets
+cargo run --release --locked --example typing -- --packs "$base"
+cargo run --release --locked --example typing
+cargo run --release --locked --example typing -- --learn
+if [[ -d dist/review ]]; then
+    cp examples/corpus/results.json examples/quality/voice.json dist/review/
+fi

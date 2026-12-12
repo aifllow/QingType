@@ -27,6 +27,9 @@ entries=$(jq -er '
 
 echo '## 公共词库上游检查'
 echo '只列出原料差异。更新前须核对许可、重新构建、评测并送审。'
+output=${1:-}
+manifest=$(cat examples/words/sources.json)
+changed=false
 previous=
 status=0
 while read -r repo rev path key expected; do
@@ -58,7 +61,14 @@ while read -r repo rev path key expected; do
         echo "- **$key 固定版本校验失败**"
         status=1
     else
+        manifest=$(jq --arg key "$key" --arg old "$rev" --arg new "$head" --arg hash "$actual" '
+            .[$key].url |= sub($old;$new) | .[$key].sha256=$hash' <<< "$manifest")
+        changed=true
         printf -- '- %s 有更新，候选 SHA-256 为 `%s`\n' "$key" "$actual"
     fi
 done <<< "$entries"
+if [[ $status == 0 && $changed == true && -n $output ]]; then
+    [[ ! -e $output ]] || exit 1
+    printf '%s\n' "$manifest" > "$output"
+fi
 exit "$status"

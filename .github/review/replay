@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+space() {
+    local gib
+    gib=$(df -BG --output=avail . | tail -1 | tr -cd 0-9)
+    echo "可用磁盘 ${gib} GiB"
+    (( gib >= $1 )) || { echo '磁盘空间不足，暂停复测'; exit 1; }
+}
+case $1 in
+models)
+    space 7
+    sudo apt-get update
+    sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+      libgtk-4-dev libadwaita-1-dev libibus-1.0-5 libpinyin15 libpinyin-data libopencc1.1 \
+      libopencc-data wamerican ibus ibus-table pipewire-bin dbus-daemon desktop-file-utils espeak-ng ffmpeg wget ca-certificates tar bzip2 perl jq
+    cargo run --release --locked -- install --models-only --no-llm --accept-terms
+    ;;
+fetch)
+    space 4
+    echo '::group::公开语料校验'
+    for delay in 0 30 90; do
+        sleep "$delay"
+        if examples/corpus/fetch; then break; fi
+        if (( delay == 90 )); then exit 1; fi
+    done
+    echo '::endgroup::'
+    du -sh dist/research15/corpus
+    ;;
+measure)
+    space 2
+    JOBS=2 examples/corpus/replay validation tai aishell zh
+    examples/corpus/verify --record
+    examples/quality/voice --record
+    examples/corpus/verify --check
+    examples/quality/voice --check
+    {
+        echo '## 听写复测'
+        jq -r '[.validation,.tai,.aishell,.zh] | "公开录音 \(map(.samples)|add) 条，原本正确、改后出错 \(map(.damaged)|add) 条"' examples/corpus/results.json
+        jq -r '"合成语音 \(.samples) 条，误改 \(.false_edits) 条"' examples/quality/voice.json
+    } | tee -a "$GITHUB_STEP_SUMMARY"
+    df -h .
+    ;;
+*) exit 2 ;;
+esac

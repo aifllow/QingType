@@ -37,4 +37,4 @@ cargo run --release --locked --example typing -- --packs lexicon/v2/industry
 
 ## 送到用户手中
 
-合入 `main` 后仍是候选。维护者对同一次提交核对来源、许可、词条和实测结果，再按[审核流程](promotion.md)发布到 `lexicon-stable`。轻言 1.5 起只从这里获取词库。下载中断或校验失败会继续用原来的版本。
+合入 `main` 后仍是候选。维护者对同一次提交核对来源、许可、词条和实测结果，再按[词库审核中心](promotion.md)发布到 `lexicon-stable`。轻言 1.5 起只从这里获取词库。下载中断或校验失败会继续用原来的版本。
