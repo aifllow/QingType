@@ -4,6 +4,7 @@ pub mod lexicon;
 pub mod rank;
 mod referents;
 mod spacing;
+pub(crate) mod table;
 pub(crate) mod terms;
 mod words;
 use crate::config::Settings;

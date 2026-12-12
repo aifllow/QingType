@@ -21,7 +21,7 @@ const BUNDLED: &[u8] = include_bytes!("../../lexicon/v2/2.json");
 struct Pack {
     version: u32,
     #[serde(default)]
-    dictionary: rank::Dictionary,
+    dictionary: rank::Index,
     #[serde(default)]
     supplement: Supplement,
     #[serde(default)]
@@ -161,7 +161,7 @@ fn decode(bytes: &[u8]) -> Result<Lexicon, String> {
         model: pack.model,
         supplement: pack.supplement,
         collocations: pack.collocations,
-        index: rank::Index::build(pack.dictionary).ok_or(INVALID)?,
+        index: pack.dictionary,
         groups,
         names,
         aliases,

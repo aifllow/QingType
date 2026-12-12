@@ -314,6 +314,24 @@ fn join(mut a: String, b: &str) -> String {
     a
 }
 
+impl Segment {
+    fn assemble(parts: &[Self], continuing: bool) -> String {
+        let mut text = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            text = join(text, &part.prepared);
+            if part.forced && (continuing || i + 1 < parts.len()) && text.ends_with('。') {
+                text.pop();
+            }
+        }
+        text
+    }
+
+    fn protected(&self, earlier: &[Segment], before: &str, after: &str) -> bool {
+        let guard = |left: &str| text::terms::protected_edge(&self.prepared, left, after);
+        guard(before) || !earlier.is_empty() && guard(&Self::assemble(earlier, true))
+    }
+}
+
 impl Session {
     fn cancelled(&self) -> bool {
         self.control.cancelled()
@@ -344,20 +362,15 @@ impl Session {
     }
 
     fn basic(&self) -> String {
-        let mut text = String::new();
-        let mut forced = false;
-        let smart = self.prefs.style == "smart";
-        for part in &self.parts {
-            if smart && forced && text.ends_with('。') {
-                text.pop();
-            }
-            text = join(text, if smart { &part.prepared } else { &part.raw });
-            forced = part.forced;
-        }
         match self.prefs.style.as_str() {
-            "smart" => text::smart(&repair(&text), &self.prefs, &self.before, &self.after),
-            "clean" => self.space(punctuation::clean(&text)),
-            _ => text,
+            "smart" => text::smart(
+                &repair(&Segment::assemble(&self.parts, false)),
+                &self.prefs,
+                &self.before,
+                &self.after,
+            ),
+            "clean" => self.space(punctuation::clean(&self.raw())),
+            _ => self.raw(),
         }
     }
 
@@ -403,7 +416,7 @@ impl Session {
                 self.provisional = false;
                 let forced = part.forced;
                 if self.prefs.style == "smart"
-                    && !text::terms::protected_edge(&part.prepared, &self.before, &self.after)
+                    && !part.protected(&self.parts, &self.before, &self.after)
                 {
                     part.prepare(&self.prefs);
                 }
@@ -444,13 +457,14 @@ impl Session {
         }
         text::with_reserved(&self.prefs, |reserved| {
             for (id, second) in edits {
-                if let Some(part) = self.parts.get_mut(id)
-                    && !text::terms::protected_edge(&part.prepared, &self.before, &self.after)
+                if let Some(part) = self.parts.get(id)
+                    && !part.protected(&self.parts[..id], &self.before, &self.after)
+                    && !text::sensitive(&part.prepared)
                     && let Some(edited) =
                         evidence::choose(&part.prepared, &part.live, &second, reserved)
                 {
                     self.timing.accepted += 1;
-                    part.prepared = edited;
+                    self.parts[id].prepared = edited;
                 }
             }
         });

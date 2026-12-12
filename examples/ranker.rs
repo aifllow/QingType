@@ -127,6 +127,7 @@ struct Report {
     reference: usize,
     raw: usize,
     base: usize,
+    base_predicted: usize,
     dictionary: usize,
     hits: usize,
     predicted: usize,
@@ -138,6 +139,7 @@ struct Report {
     unseen_hits: usize,
     missing: usize,
     clean: usize,
+    exact: usize,
     damaged: usize,
 }
 
@@ -146,17 +148,20 @@ fn score(rows: &Rows, m: &Model, p: &Settings, seen: &HashSet<String>) -> Report
     for (s, reference) in rows {
         let base = s.result(None, p);
         let result = s.result(Some(m), p);
-        let before = lcs(reference, &words(&base));
+        let original = words(&base);
+        let before = lcs(reference, &original);
         let after = words(&result);
         let hits = lcs(reference, &after);
         r.samples += 1;
         r.reference += reference.len();
         r.raw += lcs(reference, &words(&s.raw));
         r.base += before;
+        r.base_predicted += original.len();
         r.dictionary += lcs(reference, &words(&Sample::finish(&dictionary(s), p)));
         r.hits += hits;
         r.predicted += after.len();
-        let clean = words(&base) == *reference;
+        let clean = original == *reference;
+        r.exact += usize::from(after == *reference);
         r.clean += usize::from(clean);
         r.damaged += usize::from(clean && after != *reference);
         if base != result {
@@ -268,6 +273,7 @@ fn main() -> Result {
             if report.lost > 0
                 || report.damaged > 0
                 || report.hits < report.base
+                || report.predicted - report.hits > report.base_predicted - report.base
                 || (matches!(split.as_str(), "zh" | "aishell") && report.changed != 0)
             {
                 return Err("纠错回归".into());

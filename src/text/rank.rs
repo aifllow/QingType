@@ -1,6 +1,6 @@
-use super::{lexicon::Lexicon, terms};
+use super::{lexicon::Lexicon, table::Table, terms};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Dictionary = BTreeMap<String, Vec<(String, u8)>>;
 pub type Features = [f32; 18];
@@ -67,39 +67,67 @@ pub fn key(word: &str) -> String {
 
 #[derive(Default)]
 pub(super) struct Index {
-    words: HashMap<String, (String, u8)>,
-    phonetic: HashMap<String, Vec<String>>,
+    words: Table,
+    phonetic: Table,
+}
+
+impl<'de> Deserialize<'de> for Index {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, Visitor};
+        struct Buckets;
+        impl<'de> Visitor<'de> for Buckets {
+            type Value = Index;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("发音索引")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Index, A::Error> {
+                let mut index = Index::default();
+                let mut codes = std::collections::HashSet::new();
+                while let Some((code, list)) = map.next_entry::<String, Vec<(String, u8)>>()? {
+                    if list.is_empty() || list.len() > 2048 {
+                        return Err(Error::custom("同音候选数量不正确"));
+                    }
+                    for (word, weight) in list {
+                        if !(1..=32).contains(&word.len())
+                            || !word.bytes().all(|c| c.is_ascii_alphabetic())
+                            || key(&word) != code
+                            || weight == 0
+                        {
+                            return Err(Error::custom("词条与音码不符"));
+                        }
+                        let lower = word.to_ascii_lowercase();
+                        index.words.push(&lower, &word, weight);
+                        index.phonetic.push(&code, &lower, 0);
+                    }
+                    if !codes.insert(code) {
+                        return Err(Error::custom("重复音码"));
+                    }
+                }
+                index.words.index();
+                index.phonetic.index();
+                if !index.words.unique() {
+                    return Err(Error::custom("重复拼写"));
+                }
+                Ok(index)
+            }
+        }
+        decoder.deserialize_map(Buckets)
+    }
+}
+
+#[test]
+fn duplicate_codes_are_invalid() {
+    let data = r#"{"cd":[["cat",15]],"cd":[["cut",16]]}"#;
+    assert!(serde_json::from_str::<Index>(data).is_err());
+    assert!(serde_json::from_str::<Index>(r#"{"cd":[["cat",15],["cut",16]]}"#).is_ok());
 }
 
 impl Index {
-    pub fn build(data: Dictionary) -> Option<Self> {
-        let mut index = Self::default();
-        for (code, list) in data {
-            if list.is_empty() || list.len() > 2048 {
-                return None;
-            }
-            let mut bucket = Vec::with_capacity(list.len());
-            for (word, weight) in list {
-                if !(1..=32).contains(&word.len())
-                    || !word.bytes().all(|c| c.is_ascii_alphabetic())
-                    || key(&word) != code
-                    || weight == 0
-                {
-                    return None;
-                }
-                let lower = word.to_ascii_lowercase();
-                if index.words.insert(lower.clone(), (word, weight)).is_some() {
-                    return None;
-                }
-                bucket.push(lower);
-            }
-            index.phonetic.insert(code, bucket);
-        }
-        Some(index)
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
     }
-
     pub fn word(&self, lower: &str) -> Option<(&str, u8)> {
-        self.words.get(lower).map(|(w, n)| (w.as_str(), *n))
+        self.words.get(lower)
     }
 
     fn neighbors<'a>(&'a self, raw: &str, witnesses: &[&str; 3]) -> BTreeSet<&'a str> {
@@ -107,9 +135,9 @@ impl Index {
         let mut add = |s: &str| {
             if s != raw
                 && s.len() >= 3
-                && let Some((key, _)) = self.words.get_key_value(s)
+                && let Some(key) = self.words.stored_key(s)
             {
-                names.insert(key.as_str());
+                names.insert(key);
             }
         };
         for i in 0..raw.len() {
@@ -134,9 +162,9 @@ impl Index {
                 }
             }
         }
-        if let Some(bucket) = self.phonetic.get(&key(raw))
-            && bucket.len() <= 48
-        {
+        let code = key(raw);
+        let bucket = self.phonetic.values(&code);
+        if bucket.clone().nth(48).is_none() {
             for s in bucket {
                 if s.len().abs_diff(raw.len()) <= 2
                     && (s.starts_with(&raw[..2]) || s.ends_with(&raw[raw.len() - 2..]))

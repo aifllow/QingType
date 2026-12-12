@@ -159,7 +159,9 @@ impl Engine {
             && self.job.is_none()
     }
     fn needs_poll(&self) -> bool {
-        self.saving.is_some() || self.notice.is_some() || self.job.is_some()
+        self.saving.is_some()
+            || self.notice.is_some()
+            || self.job.as_ref().is_some_and(Job::needs_poll)
     }
     fn plain(&self) -> bool {
         !self.blocked && self.purpose == 0 && self.composer.prefs.use_context

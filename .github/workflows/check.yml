@@ -47,4 +47,5 @@ jobs:
         run: |
           echo '```text' >> "$GITHUB_STEP_SUMMARY"
           cargo run --release --locked --example typing | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo run --release --locked --example typing -- --learn | tee -a "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
