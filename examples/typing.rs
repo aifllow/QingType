@@ -47,7 +47,13 @@ fn main() -> Result {
         return Ok(voice::worker()?);
     }
     let Some(root) = env::var_os("QINGYAN_TEST_ROOT") else {
-        let tmp = tempfile::tempdir()?;
+        let tmp = if args == ["--learn"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("dist");
+            fs::create_dir_all(&path)?;
+            tempfile::tempdir_in(path)?
+        } else {
+            tempfile::tempdir()?
+        };
         let data = tmp.path().join("qingyan");
         fs::create_dir(&data)?;
         for file in ["runtime", "spelling.json"] {

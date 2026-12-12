@@ -14,6 +14,15 @@ fn sandbox(correct: bool) -> (TempDir, Composer) {
     (dir, c)
 }
 
+fn stored(dir: &TempDir) -> Vec<u8> {
+    let mut bytes = fs::read(dir.path().join("choices.json.sqlite3")).unwrap();
+    let log = dir.path().join("choices.json.sqlite3-wal");
+    if log.exists() {
+        bytes.extend(fs::read(log).unwrap());
+    }
+    bytes
+}
+
 fn type_keys(c: &mut Composer, keys: &str) {
     for key in keys.as_bytes().chunks(1) {
         c.edit(std::str::from_utf8(key).unwrap());
@@ -248,7 +257,7 @@ fn linked_fragments_survive_reopen_without_storing_a_sentence() {
         mode: Mode::Double,
     };
     assert!(c.memory.record(&[part], true, "", &hint, ""));
-    let data = fs::read(dir.path().join("choices.json.sqlite3")).unwrap();
+    let data = stored(&dir);
     for private in [&keys, &word, &full] {
         assert!(!data.windows(private.len()).any(|b| b == private.as_bytes()));
     }
@@ -270,12 +279,41 @@ fn repeated_first_choice_stops_writing_at_the_daily_limit() {
     for _ in 0..8 {
         assert!(c.memory.record(parts, true, "", "shi jian", ""));
     }
-    let db = dir.path().join("choices.json.sqlite3");
-    let saved = fs::read(&db).unwrap();
+    let saved = stored(&dir);
     assert!(c.memory.record(parts, false, "", "shi jian", ""));
-    assert_eq!(fs::read(&db).unwrap(), saved);
-    fs::remove_file(db).unwrap();
+    assert_eq!(stored(&dir), saved);
+    learning::clear_at(dir.path()).unwrap();
     assert!(!c.memory.record(parts, false, "", "shi jian", ""));
+}
+
+#[test]
+fn clearing_an_open_dictionary_invalidates_other_readers() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::File::create(dir.path().join("choices.json.sqlite3")).unwrap();
+    learning::clear_at(dir.path()).unwrap();
+    let mut writer = Memory::new(dir.path());
+    let part = Part {
+        keys: "shijian".into(),
+        text: "事件".into(),
+        mode: Mode::Full,
+    };
+    assert!(writer.record(std::slice::from_ref(&part), true, "", "shi jian", ""));
+    let mut second = Memory::new(dir.path());
+    assert_eq!(second.lookup("shijian", "", "shi jian"), ["事件"]);
+    assert!(second.forget("shijian", "事件", "", "shi jian"));
+    let clean = || {
+        !stored(&dir)
+            .windows("事件".len())
+            .any(|s| s == "事件".as_bytes())
+    };
+    assert!(clean());
+    assert!(writer.record(std::slice::from_ref(&part), true, "", "shi jian", ""));
+    learning::clear_at(dir.path()).unwrap();
+    assert!(clean());
+    for memory in [&mut writer, &mut second] {
+        memory.reload();
+        assert!(memory.lookup("shijian", "", "shi jian").is_empty());
+    }
 }
 
 #[test]
@@ -304,8 +342,7 @@ fn sensitive_neighbour_disables_recall_and_writes() {
     let (dir, mut c) = sandbox(false);
     type_keys(&mut c, "shijian");
     assert_eq!(c.select(1).unwrap(), "事件");
-    let db = dir.path().join("choices.json.sqlite3");
-    let saved = fs::read(&db).unwrap();
+    let saved = stored(&dir);
     c.prefs.use_context = true;
     for (left, right) in [
         ("请输入密码：", ""),
@@ -325,7 +362,7 @@ fn sensitive_neighbour_disables_recall_and_writes() {
         assert_eq!(c.choices[0].text, "时间");
         assert!(!c.personalized && !c.forget());
         c.select(1).unwrap();
-        assert_eq!(fs::read(&db).unwrap(), saved);
+        assert_eq!(stored(&dir), saved);
     }
     c.prefs.use_context = false;
     assert!(!c.literal_context);
