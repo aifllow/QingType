@@ -102,27 +102,53 @@ fn learning() -> Result {
     assert_eq!(learned_count(), 0);
     let mut c = open()?;
     let mut elapsed = Vec::new();
-    for _ in 0..64 {
-        let pos = rank(&mut c, "shijian", "事件").expect("缺少候选");
-        let start = Instant::now();
-        let chosen = c.select(pos);
-        elapsed.push(start.elapsed().as_nanos());
-        assert_eq!(chosen.as_deref(), Some("事件"));
+    let mut writes = Vec::new();
+    let mut observer = None;
+    let mut version = None;
+    for target in ["事件", "时间"].into_iter().cycle().take(8) {
+        for _ in 0..64 {
+            let pos = rank(&mut c, "shijian", target).expect("缺少候选");
+            let start = Instant::now();
+            let chosen = c.select(pos);
+            let time = start.elapsed().as_nanos();
+            elapsed.push(time);
+            assert_eq!(chosen.as_deref(), Some(target));
+            if observer.is_none() {
+                observer = Some(rusqlite::Connection::open_with_flags(
+                    config::data().join("choices.json.sqlite3"),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )?);
+            }
+            let next: i64 =
+                observer
+                    .as_ref()
+                    .unwrap()
+                    .query_row("PRAGMA data_version", [], |r| r.get(0))?;
+            if version.replace(next) != Some(next) {
+                writes.push(time);
+            }
+        }
+        drop(c);
+        assert!(learned_count() > 0);
+        c = open()?;
+        assert_eq!(rank(&mut c, "shijian", target), Some(0));
+        assert!(c.personalized);
     }
-    drop(c);
-    assert!(learned_count() > 0);
-    let mut c = open()?;
-    assert_eq!(rank(&mut c, "shijian", "事件"), Some(0));
-    assert!(c.personalized);
-    elapsed.sort_unstable();
-    let p = |n| percentile(&elapsed, n);
-    println!(
-        "个人选词 64 次　P50 {:.3} ms　P95 {:.3} ms　P99 {:.3} ms",
-        p(50),
-        p(95),
-        p(99)
-    );
-    assert!(p(95) <= 20. && p(99) <= 40., "个人选词延迟超限");
+    assert!((100..elapsed.len()).contains(&writes.len()));
+    println!("首次选词 {:.3} ms", elapsed[0] as f64 / 1e6);
+    for (label, times) in [("个人选词", &mut elapsed), ("其中写入", &mut writes)] {
+        times.sort_unstable();
+        let p = |n| percentile(times, n);
+        println!(
+            "{label} {} 次　P50 {:.3} ms　P95 {:.3} ms　P99 {:.3} ms　最长 {:.3} ms",
+            times.len(),
+            p(50),
+            p(95),
+            p(99),
+            p(100)
+        );
+        assert!(p(95) <= 20. && p(99) <= 40., "{label}延迟超限");
+    }
     Ok(())
 }
 
