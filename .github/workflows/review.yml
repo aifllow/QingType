@@ -1,0 +1,45 @@
+name: 词库审核中心
+on:
+  workflow_run:
+    workflows: [Ubuntu, SenseVoice, 行业词库, 公共词库上游]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  report:
+    if: >-
+      github.repository == 'aifllow/QingType' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.head_sha == github.sha))
+    runs-on: ubuntu-26.04
+    concurrency: qingtype-report-${{ github.event.workflow_run.event == 'push' && 'main' || github.event.workflow_run.name || 'manual' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 生成中文报告
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/review/center.mjs report
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.prepare.outputs.ready == 'true'
+        with:
+          name: review-details
+          path: dist/reports/
+          retention-days: 21
+          if-no-files-found: error
+      - name: 通知维护者
+        if: steps.prepare.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/review/center.mjs notify

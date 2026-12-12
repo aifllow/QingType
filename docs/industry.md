@@ -28,7 +28,7 @@
 1. 核对来源、署名和差异，优先看同码换词。改规则时把[应当命中的词](../examples/industry/checks.tsv)和[不该收录的例子](../examples/industry/rejected.tsv)都补上，重新生成。
 2. 在提议变更的分支更新 `examples/industry/sources.json`，把各包新编号的 JSON 和 `catalog.json` 放进 `lexicon/v2/industry/`。旧编号保留原样。
 3. 合并请求和主分支都要从锁定的原料重建，逐字节比对词包和目录。再看[输入实测](verification.md)中的候选命中、误改、延迟和内存。抽样结果只代表测过的用例。
-4. 由审核人核对同一次提交的报告和实际改动，按[发布流程](promotion.md)确认后，才送到稳定分支。
+4. 由审核人核对同一次提交的报告和实际改动，在[词库审核中心](promotion.md)确认后，才送到稳定分支。
 
 ## 本地复现
 

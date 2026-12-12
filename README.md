@@ -94,7 +94,7 @@
 
 一个老是选错的词就值得报。写下按键、实际首选和想要的结果，换掉例子里的真实姓名即可。
 
-[反馈问题](https://github.com/aifllow/QingType/issues/new?template=bug.yml) · [提个建议](https://github.com/aifllow/QingType/issues/new?template=feature.yml) · [给公共词库加词](docs/lexicon.md) · [参与贡献](CONTRIBUTING.md)
+[反馈问题](https://github.com/aifllow/QingType/issues/new?template=bug.yml) · [提个建议](https://github.com/aifllow/QingType/issues/new?template=feature.yml) · [给公共词库加词](docs/lexicon.md) · [词库审核中心](docs/promotion.md) · [参与贡献](CONTRIBUTING.md)
 
 ## 许可
 

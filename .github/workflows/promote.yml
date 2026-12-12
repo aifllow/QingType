@@ -1,20 +1,175 @@
 name: 词库复测与发布
 on:
+  issue_comment:
+    types: [created]
   workflow_dispatch:
 
 permissions: {}
 
 jobs:
-  replay_samples:
-    name: 公开语料复测
-    if: github.repository == 'aifllow/QingType' && github.actor == 'aifllow' && github.triggering_actor == 'aifllow' && vars.QINGTYPE_VOICE_CI == 'accept-terms'
+  decision:
+    if: >-
+      github.event_name == 'issue_comment' && github.repository == 'aifllow/QingType' &&
+      github.actor == 'aifllow' && github.triggering_actor == 'aifllow' &&
+      !github.event.issue.pull_request && github.event.issue.user.login == 'github-actions[bot]' &&
+      startsWith(github.event.issue.body, '<!-- qingtype:1 ') &&
+      (startsWith(github.event.comment.body, '批准发布 ') || startsWith(github.event.comment.body, '送交复测 ') ||
+       startsWith(github.event.comment.body, '驳回修改'))
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
+      issues: read
+    outputs:
+      action: ${{ steps.decision.outputs.action }}
+      base: ${{ steps.decision.outputs.previous }}
+      candidate: ${{ steps.decision.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 核对报告、审核人和提交
+        id: decision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/review/center.mjs decision
+
+  samples:
+    name: 公开语料复测
+    needs: decision
+    if: >-
+      always() && !cancelled() && github.repository == 'aifllow/QingType' &&
+      github.actor == 'aifllow' && github.triggering_actor == 'aifllow' &&
+      (github.event_name == 'workflow_dispatch' || needs.decision.outputs.action == 'stage')
+    permissions:
+      contents: read
+      actions: read
+      issues: read
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: 还原已审候选
+        if: github.event_name == 'issue_comment'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/review/center.mjs prepare
       - name: 校验语料并回放
-        run: .github/review/replay
+        env:
+          ACCEPT: ${{ vars.QINGTYPE_VOICE_CI }}
+        run: |
+          test "$ACCEPT" = accept-terms
+          .github/review/replay
+      - name: 逐字重建并复测候选
+        if: github.event_name == 'issue_comment'
+        run: .github/review/verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'issue_comment'
+        with:
+          name: verified-${{ github.run_attempt }}
+          path: dist/review/
+          retention-days: 1
+          if-no-files-found: error
+
+  submit:
+    needs: [decision, samples]
+    if: needs.decision.outputs.action == 'stage'
+    concurrency: qingtype-lexicon-write
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: write
+      contents: write
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: 提交候选并启动三项独立检查
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/review/center.mjs commit
+
+  audit:
+    needs: decision
+    if: needs.decision.outputs.action == 'publish'
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      previous: ${{ steps.gate.outputs.previous }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: gate
+        name: 核对审核记录、实测与历史版本
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ needs.decision.outputs.candidate }}
+          BASE: ${{ needs.decision.outputs.base }}
+          REVIEW: ${{ github.event.comment.html_url }}
+          APPROVED: 'true'
+        run: packaging/promote-dictionary
+
+  publish:
+    needs: [decision, audit]
+    if: needs.decision.outputs.action == 'publish' && github.ref == 'refs/heads/main'
+    concurrency: qingtype-lexicon-write
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      issues: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 发布已审核的提交
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ needs.audit.outputs.previous }}
+        run: |
+          set -euo pipefail
+          node .github/review/center.mjs decision
+          git_api="repos/$GITHUB_REPOSITORY/git"
+          test "$(gh api "$git_api/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "$git_api/ref/heads/lexicon-stable" --jq .object.sha)" = "$PREVIOUS"
+          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f context=lexicon/review -f state=success \
+            -f description='已核对许可、审核记录与本次提交的实测结果' \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh api --method PATCH "$git_api/refs/heads/lexicon-stable" -f sha="$GITHUB_SHA" -F force=false
+          test "$(gh api "$git_api/ref/heads/lexicon-stable" --jq .object.sha)" = "$GITHUB_SHA"
+
+  result:
+    needs: [decision, submit, publish, samples, audit]
+    if: always() && needs.decision.result == 'success'
+    runs-on: ubuntu-26.04
+    permissions:
+      issues: write
+    steps:
+      - name: 将结果写回报告
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          ACTION: ${{ needs.decision.outputs.action }}
+          SUBMIT: ${{ needs.submit.result }}
+          PUBLISH: ${{ needs.publish.result }}
+        run: |
+          log="[查看记录]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          if [[ $ACTION == reject ]]; then
+            gh issue close "$ISSUE" -r 'not planned' -c "已驳回，未发布。$log"
+          elif [[ $SUBMIT == success ]]; then
+            gh issue close "$ISSUE" -c "候选已送交主分支检查，通过后另发正式审核报告。$log"
+          elif [[ $PUBLISH == success ]]; then
+            gh issue close "$ISSUE" -c "已发布到稳定分支。$log"
+          else
+            gh issue comment "$ISSUE" -b "流程未完成，请核对最新分支与检查结果。$log"
+          fi
