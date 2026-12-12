@@ -31,18 +31,20 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.4.0](https://github.com/aifllow/QingType/releases/download/v1.4.0/qingtype_1.4.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.4.0/qingtype_1.4.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.5.0](https://github.com/aifllow/QingType/releases/download/v1.5.0/qingtype_1.5.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.5.0/qingtype_1.5.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.4.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.4.0_amd64.deb
+   sha256sum -c qingtype_1.5.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.5.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」，在桌面顶栏切换输入源。若没看到，注销后重新登录。
 
 只打字，到这里就装好了。去「试打」敲 `nihaoshijie`，第一次用双拼也可以照着左下角的提示试一遍。
 
-点左上角的版本号，可以[更新轻言或单独刷新公共词库](docs/guide.md#版本与更新)。新收录的产品名和行业术语，更新词库就能用。
+点左上角的版本号，可以[更新轻言或单独刷新公共词库](docs/guide.md#版本与更新)。新收录的产品名，更新词库就能用。
+
+做开发常打「重采样」，写财报常打「市盈率」。打开「词库 → [行业词库](docs/industry.md)」，挑自己用得上的下载。个人短语和[选词习惯](docs/learning.md)留在本机。
 
 ## 按住 F8，说完再松手
 
@@ -78,7 +80,7 @@
 
 ## 写过的话留在哪里
 
-组词、听写和文字整理都在本机完成。普通听写不保存录音文件，确认联测会留样。选词记录可能包含短词，可以随时[关闭学习或清除记录](docs/guide.md#管理本机记录)。默认每天向 GitHub 检查新版并更新公共词库，不发送输入内容。点左上角的版本号可以关闭。安装包不带模型。下载可选组件会连接上游站点，详见[来源与许可](THIRD_PARTY.md)。
+组词、听写和文字整理都在本机完成。普通听写不保存录音文件，确认联测会留样。选词记录可能包含短词，可以随时[关闭学习或清除记录](docs/guide.md#管理本机记录)。默认每天向 GitHub 检查新版并更新公共词库和启用的行业包，不发送输入内容。点左上角的版本号可以关闭。安装包不带听写和文字整理模型。下载可选组件会连接上游站点，详见[来源与许可](THIRD_PARTY.md)。
 
 [选词和改拼音](docs/guide.md#选词和改拼音) · [短语和专名](docs/guide.md#短语和专名) · [安装可选组件](docs/guide.md#安装可选组件) · [常见问题](docs/guide.md#常见问题)
 

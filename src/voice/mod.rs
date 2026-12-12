@@ -25,13 +25,14 @@ macro_rules! fancy {
 }
 
 mod capture;
+pub mod corpus;
 mod decode;
 mod draft;
 mod evidence;
 mod guard;
 mod punctuation;
 
-pub use decode::worker;
+pub use decode::{transcribe, worker};
 pub use punctuation::repair;
 
 const RATE: usize = 16_000;
@@ -113,6 +114,13 @@ enum Message {
     Done(bool, Vec<(usize, String)>),
 }
 
+#[derive(Debug, Default, Serialize)]
+pub struct Timing {
+    pub received: usize,
+    pub accepted: usize,
+    pub final_ms: u64,
+}
+
 #[derive(Debug)]
 pub enum Event {
     Level(u8, u32),
@@ -128,6 +136,7 @@ pub enum Event {
         text: String,
         pcm: Option<Vec<u8>>,
         notice: String,
+        timing: Timing,
     },
     Error(String),
 }
@@ -226,6 +235,7 @@ pub fn edit(text: &str, settings: &Settings, before: &str) -> Recording {
                 text,
                 pcm: None,
                 notice: notice.into(),
+                timing: Timing::default(),
             });
         }
     })
@@ -254,6 +264,8 @@ fn listen(
             tx,
             control,
             checking: false,
+            timing: Timing::default(),
+            stopped_at: None,
             constrained: false,
             pcm: test.then(Vec::new),
             parts: vec![],
@@ -281,6 +293,8 @@ struct Session {
     tx: Sender<Event>,
     control: Arc<Control>,
     checking: bool,
+    timing: Timing,
+    stopped_at: Option<std::time::Instant>,
     constrained: bool,
     committed: bool,
     pcm: Option<Vec<u8>>,
@@ -424,6 +438,7 @@ impl Session {
     }
 
     fn review(&mut self, edits: Vec<(usize, String)>) {
+        self.timing.received += edits.len();
         if edits.is_empty() || self.prefs.style != "smart" {
             return;
         }
@@ -434,6 +449,7 @@ impl Session {
                     && let Some(edited) =
                         evidence::choose(&part.prepared, &part.live, &second, reserved)
                 {
+                    self.timing.accepted += 1;
                     part.prepared = edited;
                 }
             }
@@ -486,6 +502,12 @@ impl Session {
                 raw: self.raw(),
                 text,
                 pcm,
+                timing: Timing {
+                    final_ms: self
+                        .stopped_at
+                        .map_or(0, |i| i.elapsed().as_millis() as u64),
+                    ..self.timing
+                },
                 notice,
             });
         }

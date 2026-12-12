@@ -21,4 +21,8 @@ perl -MJSON::PP -MFile::Basename -e '
     print join(", ", @{$groups{$text}}), "\n\n", $text, "\n\n";
   }
 '
-exec packaging/native-notices
+packaging/native-notices
+
+
+printf '\n%s\n' '公共词库与行业词库'
+cat docs/{sources,industry,corpus}.md docs/licenses/*.txt

@@ -51,6 +51,9 @@ fn main() -> Result {
         let data = tmp.path().join("qingyan");
         fs::create_dir(&data)?;
         for file in ["runtime", "spelling.json"] {
+            if args.first().is_some_and(|s| s == "--packs") {
+                break;
+            }
             let path = config::data().join(file);
             if path.exists() {
                 symlink(path, data.join(file))?;
@@ -72,6 +75,7 @@ fn main() -> Result {
     assert_eq!(config::data(), Path::new(&root).join("qingyan"));
     quality::load_lexicon()?;
     match args.as_slice() {
+        [flag, dir] if flag == "--packs" => packs(Path::new(dir)),
         [] => {
             keyboard()?;
             quality::score(None, "sense")
@@ -224,4 +228,70 @@ fn rank(c: &mut Composer, keys: &str, target: &str) -> Option<usize> {
         .iter()
         .take(PAGE)
         .position(|o| o.text.replace(' ', "") == target)
+}
+
+fn packs(dir: &Path) -> Result {
+    use qingyan::{install::industry, text::lexicon::Supplement};
+    #[derive(serde::Deserialize)]
+    struct Item {
+        id: String,
+        version: u32,
+    }
+    let list: Vec<Item> = serde_json::from_slice(&fs::read(dir.join("catalog.json"))?)?;
+    assert!(!list.is_empty());
+    let mut sets = vec![(
+        "公共词库".to_owned(),
+        text::lexicon::current().supplement.clone(),
+    )];
+    for item in list {
+        industry::install(dir, &item.id)?;
+        let file = dir.join(&item.id).join(format!("{}.json", item.version));
+        let mut pack: serde_json::Value = serde_json::from_slice(&fs::read(file)?)?;
+        let entries: Supplement = serde_json::from_value(pack["supplement"].take())?;
+        sets.push((item.id, entries));
+    }
+    let mut c = Composer::new(Settings {
+        learn: false,
+        semantic: false,
+        ..Default::default()
+    })?;
+    let mut elapsed = Vec::new();
+    let mut total = 0;
+    for (id, entries) in sets {
+        let n = entries.len();
+        total += n;
+        let mut entries: Vec<_> = entries.into_iter().collect();
+        entries.sort_unstable();
+        let mut first = 0;
+        let mut five = 0;
+        let samples = n.min(64);
+        for i in 0..samples {
+            let (keys, (target, _)) = &entries[(2 * i + 1) * n / (2 * samples)];
+            c.clear();
+            c.break_context();
+            for ch in keys.chars() {
+                let start = Instant::now();
+                c.edit(ch.encode_utf8(&mut [0; 4]));
+                black_box(c.view(true));
+                elapsed.push(start.elapsed().as_nanos());
+            }
+            let index = c.choices.iter().take(PAGE).position(|x| x.text == *target);
+            first += usize::from(index == Some(0));
+            five += usize::from(index.is_some());
+        }
+        println!("{id}　{n} 条　首选 {first}/{samples}　前五 {five}/{samples}");
+        assert!(n > 0 && five * 100 >= samples * 95, "{id} 前五命中率过低");
+    }
+    elapsed.sort_unstable();
+    let p95 = percentile(&elapsed, 95);
+    let p99 = percentile(&elapsed, 99);
+    let rss = quality::peak(libc::RUSAGE_SELF)?;
+    println!(
+        "{total} 条　{} 键　P95 {p95:.2} ms　P99 {p99:.2} ms　峰值 RSS {rss:.1} MiB",
+        elapsed.len()
+    );
+    assert!(p95 <= 20. && p99 <= 40. && rss <= 256.);
+    drop(c);
+    keyboard()?;
+    Ok(())
 }

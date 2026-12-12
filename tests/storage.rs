@@ -123,6 +123,14 @@ fn learned_spelling() {
     assert_eq!(suggest("安装", &prefs).as_deref(), Some("Python"));
     assert_eq!(suggest("会议", &prefs), None);
     assert_eq!(suggest("密码，安装", &prefs), None);
+    let mut keyboard = qingyan::keyboard::Composer::new(prefs.clone()).unwrap();
+    for word in ["Pythn", "pythn"] {
+        compose(&mut keyboard, "安装", word);
+        assert_eq!(keyboard.choices[0].text, "Python");
+        assert_eq!(keyboard.choices[1].text, word);
+        compose(&mut keyboard, "会议", word);
+        assert_ne!(keyboard.choices[0].text, "Python");
+    }
     prefs.shared_learning = false;
     assert_eq!(suggest("安装", &prefs), None);
     prefs.shared_learning = true;
@@ -202,7 +210,8 @@ fn lexicon_update() {
         }
         composer.choices.first().unwrap().text.clone()
     };
-    let version = lexicon::current().version + 1;
+    let original = lexicon::current().version;
+    let version = original + 1;
     let pack = json!({
         "version": version,
         "groups": [{"names":["LumaDesk", "LumaTask"], "cues":["工作台"], "aliases":{"lum disk":"LumaDesk"}}],
@@ -231,10 +240,97 @@ fn lexicon_update() {
         let invalid = json!({"version":version+1,"groups":[bad]});
         assert!(lexicon::install(invalid.to_string().as_bytes(), version + 1).is_err());
     }
-    let path = config::data().join("lexicon.json");
+    let path = config::data().join("lexicon-v2.json");
     assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
     fs::write(&path, b"{").unwrap();
-    std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(lexicon::current().version, 1);
+    for _ in 0..150 {
+        if lexicon::current().version != version {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(lexicon::current().version, original);
     assert_ne!(first("lumadesk"), "LumaDesk");
+}
+
+fn compose(c: &mut qingyan::keyboard::Composer, left: &str, code: &str) {
+    c.clear();
+    c.break_context();
+    c.begin_context(left, "");
+    for key in code.chars() {
+        c.edit(&key.to_string());
+    }
+}
+
+#[test]
+fn daily_corrections() {
+    if !isolated("daily_corrections")
+        || !std::path::Path::new("/usr/share/ibus-table/data/pinyin_table.txt.bz2").exists()
+    {
+        return;
+    }
+    let prefs = config::Settings {
+        spacing: false,
+        semantic: false,
+        correct: false,
+        ..Default::default()
+    };
+    let mut keyboard = qingyan::keyboard::Composer::new(prefs.clone()).unwrap();
+    let mut learner = text::Learner::default();
+    let path = config::data().join("word-habits.json");
+    for stage in 0..2 {
+        for left in ["我在背", "他在背"] {
+            compose(&mut keyboard, left, "gushi");
+            let pick = keyboard
+                .choices
+                .iter()
+                .position(|c| c.text == "古诗")
+                .unwrap();
+            if stage == 0 {
+                assert!(pick > 1);
+            } else {
+                assert_eq!(pick, 1);
+            }
+            let first = keyboard.choices[0].text.clone();
+            assert_eq!(first, "故事");
+            let chosen = keyboard.select(pick).unwrap();
+            let mut field = text::Field::default();
+            field.update(left, 3, 3);
+            field.submit(&chosen, Some(first));
+            let proof = field.update(&format!("{left}{chosen}"), 5, 5).unwrap();
+            learner.observe(proof, &prefs);
+        }
+        assert!(learner.pending());
+        learner.flush();
+        for _ in 0..100 {
+            if fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .is_some_and(|v| v["rows"][0][3] == 2 * (stage + 1))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("在背"));
+    for left in ["我们在听", "密码补充，在背", "变量名为在背", "老师在背"] {
+        compose(&mut keyboard, left, "gushi");
+        assert_eq!(keyboard.choices[0].text, "故事");
+    }
+    for code in ["gushi", "guui"] {
+        compose(&mut keyboard, "我在背", code);
+        assert_eq!(keyboard.choices[0].text, "古诗");
+        assert_eq!(keyboard.choices[1].text, "故事");
+    }
+    keyboard.prefs.shared_learning = false;
+    compose(&mut keyboard, "我在背", "gushi");
+    assert_eq!(keyboard.choices[0].text, "故事");
+    keyboard.prefs.shared_learning = true;
+    compose(&mut keyboard, "我在背", "gushi");
+    assert!(keyboard.forget());
+    assert!(text::habits().is_empty());
+    assert!(!path.exists());
+    assert_eq!(keyboard.choices[0].text, "故事");
 }

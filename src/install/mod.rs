@@ -1,3 +1,4 @@
+pub mod industry;
 pub mod lexicon;
 mod models;
 mod registry;

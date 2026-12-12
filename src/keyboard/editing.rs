@@ -204,9 +204,14 @@ impl Composer {
         {
             return false;
         }
-        if !self.memory.forget(
+        let item = &self.choices[self.pos];
+        if item.shared {
+            if text::forget_habit(&item.contextual, &item.text).is_err() {
+                return false;
+            }
+        } else if !self.memory.forget(
             &self.keys,
-            &self.choices[self.pos].text,
+            &item.text,
             &self.lookup_prefix(),
             &self.learn_hint,
         ) {

@@ -9,11 +9,17 @@
 - 语音运行库取自 [sherpa-onnx 2.0.4](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4)。[构建配置](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4/cmake)列出各原生依赖。包括 [ONNX Runtime 1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2)、[Eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1) 和 [Kaldi Decoder](https://github.com/k2-fsa/kaldi-decoder/tree/v0.6.5)。
 - [原生库清单](packaging/native-notices)列出上游项目、修订版本和许可文件。构建时由 [packaging/notices](packaging/notices) 汇总至 `/usr/share/doc/qingtype/NOTICE.txt`。
 
+## 词库与训练数据
+
+[公共词库](docs/sources.md)包含万象数据和 Kubernetes 中文文档提取的搭配（CC BY 4.0）、THUOCL 与 Linguist 数据（MIT）。[行业包](docs/industry.md)按需下载。署名、修订、许可和修改说明见各自的来源页及 [MIT 原文](docs/licenses/)。
+
+公共包的排序参数用 Holy Lovenia 等的 ASCEND 训练，按 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 单独提供。TaiMECS 和 AISHELL-1 只用于评测。[原始语料](docs/corpus.md)不随包分发。
+
 ## 可选组件
 
-轻言默认每天向 GitHub 查询正式版，并从本项目仓库更新[公共词库](lexicon/)。可在窗口左上角关闭自动检查。软件安装包仅在确认更新后下载。
+轻言默认每天向 GitHub 查询正式版，并从本项目仓库更新[公共词库](docs/lexicon.md)和启用的行业包。可在窗口左上角关闭自动检查。软件安装包仅在确认更新后下载。
 
-安装包不带模型权重。选择下载后，轻言向 GitHub 或 Hugging Face 请求文件，下载站点会接收到网络请求和 IP 地址。键入的内容、录音和个人词库不参与下载。每个文件的来源与 SHA-256 见 [models.json](assets/models.json)。
+安装包不带下列可选模型。选择下载后，轻言向 GitHub 或 Hugging Face 请求文件，下载站点会接收到网络请求和 IP 地址。键入的内容、录音和个人词库不参与下载。每个文件的来源与 SHA-256 见 [models.json](assets/models.json)。
 
 | 功能 | 来源与条款 |
 | --- | --- |

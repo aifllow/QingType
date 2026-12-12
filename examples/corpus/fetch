@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+mkdir -p dist/research15/corpus
+cd dist/research15/corpus
+export LC_ALL=C
+group=${1:-all}
+case "$group" in all|ascend|tai|aishell) ;; *) echo '用法　fetch [ascend|tai|aishell]' >&2; exit 2 ;; esac
+
+get() {
+    wget --no-config --no-netrc --no-hsts -qO - --tries=2 --timeout=45 "$1"
+}
+fetch() {
+    local file=$1 url=$2 hash=${3:-}
+    if [[ ! -s $file ]]; then
+        echo "下载 $file" >&2
+        get "$url" > "$file.part"
+        mv "$file.part" "$file"
+    fi
+    if [[ -n $hash ]]; then
+        printf '%s  %s\n' "$hash" "$file" | sha256sum --quiet -c -
+    fi
+}
+publish() {
+    test "$(wc -l < "$1.tmp")" = "$2"
+    mv "$1.tmp" "$1.tsv"
+    echo "$1.tsv · $2"
+}
+
+extract() {
+    local name=$1 source=$2 language=$3
+    mkdir -p "$name"
+    HOME=$PWD ./duckdb -no-agent -noheader -list -separator $'\t' ':memory:' \
+      "SELECT id::INTEGER, original_speaker_id, to_base64(audio.bytes),
+              regexp_replace(transcription, '[\n\r\t]', ' ', 'g')
+       FROM 'main/$source*.parquet' WHERE language='$language' ORDER BY id::INTEGER" |
+    perl -MMIME::Base64 -Mstrict -w -e '
+        my $dir = shift;
+        while (<>) {
+            chomp;
+            my ($id,$speaker,$audio,$text) = split /\t/, $_, 4;
+            die unless $id =~ /^\d+$/ && $speaker =~ /^\d+$/;
+            $text =~ s/\[[^\]]*\]/ /g;
+            $text = join " ", split " ", $text;
+            my $path = "$dir/$id.wav";
+            my $pcm = decode_base64($audio);
+            die $path unless substr($pcm,20,16) eq pack("vvVVvv",1,1,16000,32000,2,16);
+            open my $out, ">:raw", "$path.tmp" or die $!;
+            print $out $pcm or die $!;
+            close $out or die $!;
+            rename "$path.tmp", $path or die $!;
+            print "$id\t$speaker\t$path\t$text\n";
+        }' "$PWD/$name" > "$name.tmp"
+    publish "$name" "$4"
+}
+
+if [[ $group == all || $group == ascend ]]; then
+    mkdir -p main
+    fetch duckdb-cli.tar.gz https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca
+    tar -xzf duckdb-cli.tar.gz duckdb
+    base=https://huggingface.co/datasets/CAiRE/ASCEND/resolve/737e9800ae31be9932ba8464c80366559bd28424
+    while read -r hash file; do fetch "$file" "$base/$file" "$hash"; done <<'HASHES'
+a4c81d2b5ed6124f052089a695972808c16e0ce0c365ec9773c5d1a8fcf043a7  main/test-00000-of-00001.parquet
+3d66ba76f324e0711b779cfb01ee4e772a24a929e1d77a2063cde0506f75976f  main/train-00000-of-00003.parquet
+569f84f771c3637ca8535bd35e10e62feed2c240833534711909a9c04f51e589  main/train-00001-of-00003.parquet
+aa76b7ef4a74ff111fd1d2573d0b69e6b6f901df6054618d8e5658a7a394523e  main/train-00002-of-00003.parquet
+3bdec53d2abfd3dd4f0d86a6df4e27e60f20660edc9b66055ae0ef8ec05cf7e2  main/validation-00000-of-00001.parquet
+HASHES
+    extract train train mixed 2739
+    extract validation validation mixed 213
+    extract test test mixed 373
+    extract zh validation zh 655
+    awk -F'\t' 'seen[$2] && seen[$2]!=FILENAME {exit 1} {seen[$2]=FILENAME}' train.tsv validation.tsv test.tsv
+fi
+
+if [[ $group == all || $group == tai ]]; then
+    mkdir -p tai
+    base=https://huggingface.co/datasets/JacobLinCool/TaiMECS/resolve/83f397e41840ba187cc6833e1320bd2e5fa858f1
+    fetch metadata.jsonl "$base/metadata.jsonl" bf2f84a5fae2c5c233d00397d01e98944de5a4ce827a447c9c522b10a8a27f3b
+    jq -sr 'to_entries[] | select(.value.source=="human") | [.key,.value.file_name,.value.text] | @tsv' metadata.jsonl > tai/rows
+    while IFS=$'\t' read -r i file text; do
+        fetch "tai/$i.mp3" "$base/$file"
+        sha256sum "tai/$i.mp3"
+    done < tai/rows > tai/sums
+    echo '10738385eca0e1ff47f63392db9ba4bcff398a43ee91c921100cd4e330c2f520  tai/sums' | sha256sum --quiet -c -
+    while IFS=$'\t' read -r i file text; do
+        ffmpeg -nostdin -v error -y -i "tai/$i.mp3" -ar 16000 -ac 1 -acodec pcm_s16le "tai/$i.tmp.wav"
+        mv "tai/$i.tmp.wav" "tai/$i.wav"
+        printf '%s\ttai\t%s/tai/%s.wav\t%s\n' "$i" "$PWD" "$i" "$text"
+    done < tai/rows > tai.tmp
+    publish tai 20
+fi
+
+if [[ $group == all || $group == aishell ]]; then
+    mkdir -p aishell
+    host=https://datasets-server.huggingface.co
+    rev=2a509ef3a7a88d3234205eaeecba39fdd9d50518
+    for ((n=0; n<40; n++)); do
+        i=$((n*7176/100))
+        file=aishell/$i
+        if [[ ! -s $file.id || ! -s $file.wav ]]; then
+            row=$(get "$host/rows?dataset=TwinkStart%2FAISHELL-1&config=default&split=test&offset=$i&length=1" | jq -ce '.rows[0].row')
+            url=$(jq -er '.audio[0].src' <<<"$row")
+            [[ $url == "$host/cached-assets/TwinkStart/AISHELL-1/--/$rev/--/default/test/$i/audio/audio.wav?"* ]]
+            fetch "$file.wav" "$url"
+            jq -r '[.name,.WavPath,.text]|@tsv' <<<"$row" > "$file.id"
+        fi
+        sha256sum "$file.wav" "$file.id" >&3
+        awk -F'\t' -v i="$i" -v path="$PWD/$file.wav" '{gsub(/[[:space:]]/,"",$3);print i "\t" substr($1,7,5) "\t" path "\t" $3}' "$file.id"
+    done > aishell.tmp 3> aishell/sums
+    echo '1e9df96229ba1fb36c364133840527fb3f0f7a54f69cc8152401ed00c79fc4f6  aishell/sums' | sha256sum --quiet -c -
+    publish aishell 40
+fi

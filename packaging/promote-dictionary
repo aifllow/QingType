@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+reject() {
+    echo "$1" >&2
+    exit 1
+}
+
+[[ $GITHUB_REF == refs/heads/main && $GITHUB_EVENT_NAME == workflow_dispatch &&
+   $CANDIDATE =~ ^[a-f0-9]{40}$ && $CANDIDATE == "$GITHUB_SHA" &&
+   $CANDIDATE == "$(git rev-parse HEAD)" ]] || reject '请从 main 选择已审核的完整提交号'
+[[ $APPROVED == true && $REVIEW != *[[:cntrl:]]* &&
+   ${#REVIEW} -le 240 && ${#REVIEW} -ge 12 ]] || reject '请填写审核记录并确认发布'
+[[ ${REVIEW//[[:space:]]/} =~ [[:alnum:]]{2} ]] || reject '审核记录不能为空'
+printf '审核提交 %s\n发布人 %s\n审核记录 %s\n' "$CANDIDATE" "$GITHUB_ACTOR" "$REVIEW"
+
+passed() {
+    local workflow=$1 checks run
+    shift
+    checks="repos/$GITHUB_REPOSITORY/actions"
+    run=$(gh api "$checks/workflows/$workflow.yml/runs?branch=main&head_sha=$CANDIDATE&per_page=100" |
+        jq -er --arg sha "$CANDIDATE" --arg repo "$GITHUB_REPOSITORY" '
+          [.workflow_runs[] | select(.head_branch=="main" and .head_sha==$sha
+             and .head_repository.full_name==$repo and (.event=="push" or .event=="workflow_dispatch"))]
+          | max_by(.run_number) | select(.status=="completed" and .conclusion=="success") | .id | numbers') ||
+        reject "$workflow 未通过当前提交的检查"
+    gh api "$checks/runs/$run/jobs?filter=latest&per_page=100" |
+        jq -e --arg sha "$CANDIDATE" --args '
+          [.jobs[] | select(.head_sha==$sha and .conclusion=="success")
+            | .steps[] | select(.conclusion=="success") | .name] as $done
+          | ($ARGS.positional - $done) == []' "$@" >/dev/null ||
+        reject "$workflow 缺少必需的实测步骤"
+    echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+}
+
+passed check 单元和集成测试 核对模型清单与本地实测报告 公共词库来源与逐字重建 行业词库候选与性能 检查词库命中率、误改率、延迟与内存
+passed voice 回放合成样音
+passed industry 行业词库来源与逐字重建
+for file in LICENSE THIRD_PARTY.md docs/{sources,industry,corpus}.md docs/licenses/{THUOCL,Linguist}.txt; do
+    [[ -s $file && ! -L $file ]] || reject "缺少来源或许可文件 $file"
+done
+
+root=lexicon/v2
+versions() {
+    local at=$1
+    git show "$at:$root/latest.json" | jq -e '{"@": .version}' || return 1
+    git show "$at:$root/industry/catalog.json" | jq -e '
+        select(length > 0 and (unique_by(.id) | length) == length)
+        | map({key:.id,value:.version}) | from_entries'
+}
+
+current=$(versions HEAD | jq -es 'add | select(all(.[]; type=="number" and .>0 and .==floor))')
+previous=
+if git show-ref --verify --quiet refs/remotes/origin/lexicon-stable; then
+    previous=$(git rev-parse refs/remotes/origin/lexicon-stable)
+    git merge-base --is-ancestor "$previous" HEAD || reject '拒绝回退或分叉'
+    git diff --quiet --no-renames --diff-filter=a "$previous" HEAD -- "$root" \
+        ":!$root/latest.json" ":!$root/industry/catalog.json" || reject '已发布的编号文件不可修改或删除'
+    versions "$previous" | jq -es --argjson new "$current" '
+        add | to_entries | all(.[]; $new[.key] >= .value)' >/dev/null || reject '拒绝降级或删除词库'
+fi
+echo "previous=$previous" >>"$GITHUB_OUTPUT"

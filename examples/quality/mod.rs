@@ -4,7 +4,7 @@ use std::{env, fs, io, path::Path, time::Instant};
 pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn load_lexicon() -> Result {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lexicon");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lexicon/v2");
     let (version, bytes) = install::lexicon::local(&root)?;
     text::lexicon::install(&bytes, version)?;
     assert_eq!(text::lexicon::current().version, version);
@@ -26,7 +26,7 @@ pub fn rate(count: usize, total: usize) -> String {
     )
 }
 
-fn peak(who: libc::c_int) -> io::Result<f64> {
+pub fn peak(who: libc::c_int) -> io::Result<f64> {
     let mut usage = unsafe { std::mem::zeroed() };
     if unsafe { libc::getrusage(who, &mut usage) } != 0 {
         return Err(io::Error::last_os_error());
@@ -34,17 +34,21 @@ fn peak(who: libc::c_int) -> io::Result<f64> {
     Ok(usage.ru_maxrss as f64 / 1024.)
 }
 
-fn replay(prefs: &Settings, file: &Path) -> Result<(String, String)> {
+fn replay(prefs: &Settings, file: &Path) -> Result<(String, String, voice::Timing)> {
     let job = voice::replay(prefs, file)?;
     for event in job.events.iter() {
         match event {
             voice::Event::Finished {
-                raw, text, notice, ..
+                raw,
+                text,
+                notice,
+                timing,
+                ..
             } => {
                 if !notice.is_empty() {
                     return Err(notice.into());
                 }
-                return Ok((raw, text));
+                return Ok((raw, text, timing));
             }
             voice::Event::Error(e) => return Err(e.into()),
             _ => (),
@@ -77,6 +81,8 @@ pub fn score(manifest: Option<&Path>, model: &str) -> Result {
         ..Settings::default()
     };
     let mut times = Vec::new();
+    let mut latency = Vec::new();
+    let (mut received, mut accepted) = (0, 0);
     let (mut clean, mut hits, mut harmed) = (0, 0, 0);
     for (i, line) in cases.lines().enumerate() {
         if line.is_empty() {
@@ -87,15 +93,19 @@ pub fn score(manifest: Option<&Path>, model: &str) -> Result {
             .filter(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty())
             .ok_or_else(|| format!("第 {} 行缺少输入或参考稿", i + 1))?;
         let start = Instant::now();
-        let (raw, output) = if let Some(file) = manifest {
+        let (raw, output, timing) = if let Some(file) = manifest {
             replay(&prefs, &file.with_file_name(input))?
         } else {
             (
                 input.to_owned(),
                 text::smart(&voice::repair(input), &prefs, "", ""),
+                voice::Timing::default(),
             )
         };
         times.push(start.elapsed().as_nanos());
+        latency.push(u128::from(timing.final_ms) * 1000000);
+        received += timing.received;
+        accepted += timing.accepted;
         let before = raw == expected;
         let after = output == expected;
         clean += before as usize;
@@ -126,11 +136,16 @@ pub fn score(manifest: Option<&Path>, model: &str) -> Result {
     let rss = peak(libc::RUSAGE_SELF)?;
     println!("进程峰值 RSS {rss:.1} MiB");
     if manifest.is_some() {
+        latency.sort_unstable();
+        println!(
+            "末帧至成稿 P95 {:.0} ms　复听返回 {received} 段，采纳 {accepted} 段",
+            percentile(&latency, 95)
+        );
         let child = peak(libc::RUSAGE_CHILDREN)?;
         println!("子进程最高峰值 RSS {child:.1} MiB");
         if let Some(path) = env::var_os("QINGTYPE_VOICE_REPORT") {
             let report = serde_json::json!({
-                "samples": n, "raw_errors": n - clean, "final_errors": n - hits,
+                "samples": n,"final_p95_ms":percentile(&latency,95).ceil() as u64, "raw_errors": n - clean, "final_errors": n - hits,
                 "false_edits": harmed, "p95_ms": percentile(&times, 95).ceil() as u64,
                 "max_process_mib": rss.max(child).ceil() as u64,
             });

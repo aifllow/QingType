@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 report=examples/quality/voice.json
-digest=$(sha256sum assets/models.json examples/quality/voice | sha256sum | cut -c1-64)
+digest=$(sha256sum assets/models.json examples/quality/voice lexicon/v2/latest.json | sha256sum | cut -c1-64)
 
 verify() {
     jq -e --arg digest "$digest" '
@@ -10,6 +10,7 @@ verify() {
         and (.raw_errors | IN(0, 1, 2, 3)) and (.final_errors | IN(0, 1, 2))
         and .final_errors <= .raw_errors
         and .p95_ms > 0 and .p95_ms <= 15000
+        and .final_p95_ms >= 0 and .final_p95_ms <= 15000
         and .max_process_mib > 0 and .max_process_mib <= 1536
     ' "$1" >/dev/null || { echo '请用当前模型重新评测并检查结果' >&2; exit 1; }
 }

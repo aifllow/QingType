@@ -1,0 +1,71 @@
+name: 行业词库
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '27 3 1 * *'
+  workflow_dispatch:
+    inputs:
+      refresh:
+        description: 检查上游更新并生成待审包
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 准备构建环境
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libadwaita-1-dev libibus-1.0-5 \
+            libpinyin15 libpinyin-data libopencc1.1 libopencc-data wamerican \
+            wget ca-certificates tar bzip2 jq
+          cargo test --release --locked --example industry
+          cargo build --release --locked --example industry
+      - name: 行业词库来源与逐字重建
+        id: check
+        shell: bash
+        run: |
+          base=lexicon/v2/industry
+          rev=$(jq -er 'map(.version) | unique | select(length==1) | first' "$base/catalog.json")
+          echo "version=$rev" >> "$GITHUB_OUTPUT"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          target/release/examples/industry check "$rev" "$RUNNER_TEMP/raw" "$base" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: 从上游生成候选
+        if: github.event_name == 'schedule' || inputs.refresh
+        id: collect
+        env:
+          CURRENT: ${{ steps.check.outputs.version }}
+        shell: bash
+        run: |
+          target/release/examples/industry refresh "$((CURRENT+1))" "$RUNNER_TEMP/new" dist/proposal
+          if [[ -f dist/proposal/catalog.json ]]; then
+            examples/industry/compare lexicon/v2/industry dist/proposal >> "$GITHUB_STEP_SUMMARY"
+            cp --parents docs/industry.md docs/licenses/THUOCL.txt dist/proposal/
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: 抽测候选包的按键命中率、延迟与内存
+        if: steps.collect.outputs.changed == 'true'
+        shell: bash
+        run: |
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          cargo run --release --locked --example typing -- --packs dist/proposal | tee dist/proposal/typing.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.collect.outputs.changed == 'true'
+        with:
+          name: industry-review
+          path: dist/proposal/
+          retention-days: 21
+          if-no-files-found: error

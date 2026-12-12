@@ -1,6 +1,7 @@
 mod field;
-mod habits;
+pub(crate) mod habits;
 pub mod lexicon;
+pub mod rank;
 mod referents;
 mod spacing;
 pub(crate) mod terms;
@@ -47,15 +48,26 @@ fn protected<'a>(p: &'a Settings, manual: &'a words::Pairs) -> Vec<&'a str> {
         .filter(|s| !s.is_empty())
         .collect()
 }
+pub(crate) fn preferred(p: &Settings, word: &str, left: &str, right: &str) -> Option<(String, u8)> {
+    habits::preferred(word, left, right, &protected(p, &words::snapshot()))
+}
 pub(crate) fn with_reserved<T>(p: &Settings, f: impl FnOnce(&[&str]) -> T) -> T {
-    f(&protected(p, &words::snapshot()))
+    let manual = words::snapshot();
+    let mut names = protected(p, &manual);
+    let learned = if p.shared() {
+        habits::protected_spellings()
+    } else {
+        vec![]
+    };
+    names.extend(learned.iter().map(String::as_str));
+    f(&names)
 }
 fn replace(s: &str, p: &Settings, left: &str, right: &str, spoken: bool) -> String {
     let manual = words::snapshot();
     let protected = protected(p, &manual);
     let mut value = words::apply(s, p, &manual, left, right);
     if value == s && p.shared() {
-        value = habits::apply(s, left, right, &protected)
+        value = habits::apply(s, left, right, &protected, spoken)
     }
     if spoken {
         let (before, after) = if p.use_context {
@@ -63,7 +75,7 @@ fn replace(s: &str, p: &Settings, left: &str, right: &str, spoken: bool) -> Stri
         } else {
             ("", "")
         };
-        value = terms::resolve(value, &protected, before, after);
+        value = terms::resolve(value, &protected, before, after, p.shared());
     }
     if p.semantic {
         referents::resolve(&value, left, right, &protected)

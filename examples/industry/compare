@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+old=${1:?}
+new=${2:?}
+echo '| 领域 | 新增 | 删除 | 同码换词 | 调权 |'
+echo '| --- | ---: | ---: | ---: | ---: |'
+jq -er '.[] | [.id,.version] | @tsv' "$new/catalog.json" | while read -r id ver; do
+    last=$(jq -er --arg id "$id" '.[] | select(.id==$id) | .version' "$old/catalog.json")
+    jq -sr '
+        .[0].supplement as $a | .[1].supplement as $b |
+        [($a+$b) | keys[] as $k | select($a[$k] != $b[$k]) |
+            [if $a[$k] == null then "新增" elif $b[$k] == null then "删除"
+             elif $a[$k][0] != $b[$k][0] then "换词" else "调权" end,
+             $k, $a[$k][0], $a[$k][1], $b[$k][0], $b[$k][1]]] | .[] | @tsv' \
+        "$old/$id/$last.json" "$new/$id/$ver.json" > "$new/$id.tsv"
+    awk -v id="$id" '{ n[$1]++ } END {
+        printf "| %s | %d | %d | %d | %d |\n",id,n["新增"],n["删除"],n["换词"],n["调权"]
+    }' "$new/$id.tsv"
+done

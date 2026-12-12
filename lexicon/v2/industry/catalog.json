@@ -1,0 +1,98 @@
+[
+  {
+    "count": 9769,
+    "id": "technology",
+    "name": "信息技术",
+    "sha256": "bca9981568048b12538c2e7a3d174eebd24a6118d220bf59327de7de2c0656af",
+    "size": 358031,
+    "version": 1
+  },
+  {
+    "count": 4383,
+    "id": "finance",
+    "name": "金融财经",
+    "sha256": "409adcf933dfc4e71ab76bd705d20655d66c27d9eb35f37408b474ec42171ccf",
+    "size": 156526,
+    "version": 1
+  },
+  {
+    "count": 5581,
+    "id": "law",
+    "name": "法律事务",
+    "sha256": "ba886ae6782b50ae7b016f504559f599bf0bf0375940c927cdba5b9e3746a3d2",
+    "size": 253599,
+    "version": 1
+  },
+  {
+    "count": 30000,
+    "id": "medical",
+    "name": "临床医学",
+    "sha256": "672896c3e10ddcb7c943445429b3e7acd38bb7cfc02e657173faaa4b0dbd2536",
+    "size": 1314625,
+    "version": 1
+  },
+  {
+    "count": 19227,
+    "id": "pharmacy",
+    "name": "药品名称",
+    "sha256": "15f782636abc3d93e47f1d8fe4f18fdd3c873008756b0e992fee2c8c020644f4",
+    "size": 807680,
+    "version": 1
+  },
+  {
+    "count": 23556,
+    "id": "chemistry",
+    "name": "化学",
+    "sha256": "5ae61c83c2920c06b8f5a640fc4baa95325c06f67cf6c1e83f84ed3c52a309de",
+    "size": 937794,
+    "version": 1
+  },
+  {
+    "count": 1943,
+    "id": "automotive",
+    "name": "汽车",
+    "sha256": "4e11f0bd8853301974f5e81aabfa1948f229486c5ef61fe5e2a42db7ebe80d62",
+    "size": 74293,
+    "version": 1
+  },
+  {
+    "count": 6583,
+    "id": "food",
+    "name": "餐饮美食",
+    "sha256": "bd6fc8389f795b5374c529b92f941a1dc2db39804efe8845ec7c9febe88a9d4c",
+    "size": 232767,
+    "version": 1
+  },
+  {
+    "count": 30000,
+    "id": "animals",
+    "name": "动植物",
+    "sha256": "10c48e82e211311b755d0076679cbfa32795f0f6025f246b995914108e23c14b",
+    "size": 984912,
+    "version": 1
+  },
+  {
+    "count": 8453,
+    "id": "idioms",
+    "name": "成语",
+    "sha256": "d322d1ad16203c1228bc2a58c7a5e6ff8db2009f5d6827e7ac92658670beb094",
+    "size": 311838,
+    "version": 1
+  },
+  {
+    "count": 30000,
+    "id": "places",
+    "name": "地名",
+    "sha256": "5c1ffa15f5d8f995ca22cff63d3bd01b17a8d71785f4134680928af3b4c4002f",
+    "size": 1012761,
+    "version": 1
+  },
+  {
+    "count": 22031,
+    "id": "history",
+    "name": "历史与人物",
+    "sha256": "5df35579a55e3193989e8b62db85032a8a130d3bc9ff4f98a2c9e8071c6733ff",
+    "size": 685560,
+    "version": 1
+  }
+]

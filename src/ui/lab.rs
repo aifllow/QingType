@@ -294,6 +294,7 @@ impl Lab {
                     text,
                     pcm,
                     notice,
+                    ..
                 }) => {
                     self.meter.level(0);
                     let pcm = pcm.ok_or("未能保留录音")?;

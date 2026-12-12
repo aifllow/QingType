@@ -1,4 +1,4 @@
-use super::{rx, terms};
+use super::{rank, rx, terms};
 use crate::config;
 use serde::Deserialize;
 use std::{
@@ -11,14 +11,24 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 const INVALID: &str = "词库格式不正确，保留原版";
-const BUNDLED: &[u8] = include_bytes!("../../lexicon/1.json");
+const FILE: &str = "lexicon-v2.json";
+const BUNDLED: &[u8] = include_bytes!("../../lexicon/v2/2.json");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pack {
     version: u32,
+    #[serde(default)]
+    dictionary: rank::Dictionary,
+    #[serde(default)]
+    supplement: Supplement,
+    #[serde(default)]
+    collocations: HashMap<String, HashMap<String, u8>>,
+    #[serde(default)]
+    sources: Vec<Source>,
+    model: Option<rank::Model>,
     #[serde(default)]
     groups: Vec<Group>,
     #[serde(default)]
@@ -34,7 +44,39 @@ struct Group {
     aliases: HashMap<String, String>,
 }
 
+pub type Supplement = HashMap<String, (String, u8)>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    name: String,
+    license: String,
+    url: String,
+    sha256: String,
+}
+
+impl Source {
+    pub fn valid(&self) -> bool {
+        !self.name.is_empty()
+            && !self.license.is_empty()
+            && self.url.starts_with("https://")
+            && self.sha256.len() == 64
+            && self.sha256.bytes().all(|c| c.is_ascii_hexdigit())
+    }
+}
+
+pub fn valid_supplement(words: &Supplement) -> bool {
+    words.len() <= 30000
+        && words.iter().all(|(code, (text, w))| {
+            *w > 0 && rx!(r"^[a-z]{4,96}$").is_match(code) && rx!(r"^[㐀-鿿]{2,16}$").is_match(text)
+        })
+}
+
 pub struct Lexicon {
+    pub(super) index: rank::Index,
+    pub model: Option<rank::Model>,
+    pub supplement: Supplement,
+    collocations: HashMap<String, HashMap<String, u8>>,
     pub version: u32,
     groups: Vec<Group>,
     names: HashMap<String, (usize, usize)>,
@@ -56,6 +98,16 @@ fn decode(bytes: &[u8]) -> Result<Lexicon, String> {
     }
     let pack: Pack = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     if pack.version == 0
+        || !valid_supplement(&pack.supplement)
+        || pack.sources.iter().any(|s| !s.valid())
+        || (!pack.dictionary.is_empty() || !pack.supplement.is_empty()) && pack.sources.is_empty()
+        || pack.model.as_ref().is_some_and(|m| !m.valid())
+        || pack.collocations.iter().any(|(k, v)| {
+            !rx!(r"^[a-zA-Z]{2,32}$").is_match(k)
+                || v.len() > 64
+                || v.iter()
+                    .any(|(cue, n)| *n == 0 || !rx!(r"^[㐀-鿿]{2,16}$").is_match(cue))
+        })
         || pack.groups.len() > 256
         || pack.groups.is_empty() && pack.phrases.is_empty()
         || pack.phrases.iter().any(|(key, text)| {
@@ -106,6 +158,10 @@ fn decode(bytes: &[u8]) -> Result<Lexicon, String> {
     }
     Ok(Lexicon {
         version: pack.version,
+        model: pack.model,
+        supplement: pack.supplement,
+        collocations: pack.collocations,
+        index: rank::Index::build(pack.dictionary).ok_or(INVALID)?,
         groups,
         names,
         aliases,
@@ -136,12 +192,63 @@ impl Lexicon {
         )
     }
 
+    pub fn lookup(&self, lower: &str) -> Option<(&str, u8)> {
+        self.index.word(lower)
+    }
+
+    pub(super) fn affinity(&self, name: &str, left: &str, right: &str) -> u8 {
+        self.collocations
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| left.contains(*k) || right.contains(*k))
+            .map(|(_, n)| *n)
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn hotwords(&self, hints: &mut String, context: &str) {
+        let text = context.to_ascii_lowercase();
+        let mut candidates = vec![];
+        for group in &self.groups {
+            let cue = group.cues.iter().any(|c| text.contains(c));
+            for name in &group.names {
+                let score = if text.contains(&name.to_ascii_lowercase()) {
+                    512
+                } else if terms::english()
+                    .find_iter(&text)
+                    .any(|m| terms::near(m.as_str(), name) || self.alias(m.as_str()) == Some(name))
+                {
+                    256
+                } else {
+                    u16::from(self.affinity(name, &text, "")) + u16::from(cue)
+                };
+                if score > 0 {
+                    candidates.push((std::cmp::Reverse(score), name));
+                }
+            }
+        }
+        candidates.sort();
+        for (_, word) in candidates {
+            if hints.split(',').count() >= 8 || hints.len() + word.len() + 1 >= 128 {
+                break;
+            }
+            if hints.split(',').any(|s| s.eq_ignore_ascii_case(word)) {
+                continue;
+            }
+            if !hints.is_empty() {
+                hints.push(',')
+            }
+            hints.push_str(word);
+        }
+    }
+
     pub fn phrases(&self) -> &HashMap<String, String> {
         &self.phrases
     }
 
     pub(crate) fn phrase(&self, hint: &str) -> Option<&str> {
-        self.phrases.get(&hint.replace(' ', "")).map(String::as_str)
+        self.phrases.get(hint).map(String::as_str)
     }
 
     pub(crate) fn alias(&self, lower: &str) -> Option<&str> {
@@ -161,20 +268,25 @@ impl Lexicon {
         };
         let active = |group: &Group| group.cues.iter().any(|c| hit(left, c) || hit(right, c));
         if let Some(&id) = self.names.get(lower).or_else(|| self.aliases.get(lower)) {
-            return active(&self.groups[id.0]).then(|| self.name(id));
+            return (active(&self.groups[id.0]) || self.affinity(self.name(id), left, right) > 0)
+                .then(|| self.name(id));
         }
         if lower.len() < 4 || terms::known(lower).is_some() || terms::established(lower) {
             return None;
         }
         let mut best = None;
         let mut highest = 0;
-        for name in self
-            .groups
-            .iter()
-            .filter(|g| active(g))
-            .flat_map(|g| &g.names)
-        {
-            let score = terms::similarity(lower, name);
+        for name in self.groups.iter().flat_map(|g| {
+            let enabled = active(g);
+            g.names
+                .iter()
+                .filter(move |n| enabled || self.affinity(n, left, right) > 0)
+        }) {
+            let base = terms::similarity(lower, name);
+            if base == 0 {
+                continue;
+            }
+            let score = u16::from(base) * 256 + u16::from(self.affinity(name, left, right));
             if score > highest {
                 highest = score;
                 best = Some(name.as_str());
@@ -186,10 +298,10 @@ impl Lexicon {
     }
 }
 
-static BASE: LazyLock<Arc<Lexicon>> = LazyLock::new(|| Arc::new(parse(BUNDLED, 1).unwrap()));
+static BASE: LazyLock<Arc<Lexicon>> = LazyLock::new(|| Arc::new(parse(BUNDLED, 2).unwrap()));
 
 fn disk() -> Option<Arc<Lexicon>> {
-    let file = File::open(config::data().join("lexicon.json")).ok()?;
+    let file = File::open(config::data().join(FILE)).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -212,13 +324,26 @@ pub fn current() -> Arc<Lexicon> {
     {
         return c.data.clone();
     }
-    let stamp = fs::metadata(config::data().join("lexicon.json"))
+    let stamp = fs::metadata(config::data().join(FILE))
         .ok()
         .map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
     if let Some(c) = &mut *cache
         && stamp == c.stamp
     {
         c.checked = Instant::now();
+        return c.data.clone();
+    }
+    if let Some(c) = &mut *cache {
+        c.checked = Instant::now();
+        c.stamp = stamp;
+        std::thread::spawn(move || {
+            let data = disk().unwrap_or_else(|| BASE.clone());
+            if let Some(c) = CACHE.lock().unwrap().as_mut()
+                && c.stamp == stamp
+            {
+                c.data = data;
+            }
+        });
         return c.data.clone();
     }
     let data = disk().unwrap_or_else(|| BASE.clone());
@@ -231,7 +356,7 @@ pub fn current() -> Arc<Lexicon> {
 }
 
 pub fn install(bytes: &[u8], version: u32) -> Result<bool, String> {
-    parse(bytes, version)?;
+    let new = Arc::new(parse(bytes, version)?);
     let _lock = config::lock().map_err(|e| e.to_string())?;
     if version <= disk().unwrap_or_else(|| BASE.clone()).version {
         CACHE.lock().unwrap().take();
@@ -242,8 +367,15 @@ pub fn install(bytes: &[u8], version: u32) -> Result<bool, String> {
     tmp.write_all(bytes)
         .and_then(|_| tmp.as_file().sync_all())
         .map_err(|e| e.to_string())?;
-    tmp.persist(dir.join("lexicon.json"))
-        .map_err(|e| e.to_string())?;
-    CACHE.lock().unwrap().take();
+    tmp.persist(dir.join(FILE)).map_err(|e| e.to_string())?;
+    let stamp = fs::metadata(dir.join(FILE))
+        .ok()
+        .map(|m| (m.ino(), m.mtime(), m.mtime_nsec()));
+    *CACHE.lock().unwrap() = Some(Cache {
+        checked: Instant::now(),
+        stamp,
+        data: new,
+    });
+
     Ok(true)
 }

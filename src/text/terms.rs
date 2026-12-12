@@ -67,6 +67,10 @@ pub(crate) fn english() -> &'static regex::Regex {
     rx!(r"[A-Za-z][A-Za-z0-9_+#-]*")
 }
 
+pub(crate) fn spoken_aliases() -> &'static regex::Regex {
+    rx!(r"乌[班邦本布斑]图|乌班兔|(?:青年|[轻清青][岩颜盐]|[清青]言)的?输入法")
+}
+
 pub(crate) fn custom(word: &str, reserved: &[&str]) -> bool {
     reserved.iter().any(|name| {
         name.eq_ignore_ascii_case(word)
@@ -86,17 +90,21 @@ pub(crate) fn protected_edge(text: &str, before: &str, after: &str) -> bool {
     if before.is_empty() && after.is_empty() {
         return false;
     }
-    let Some(first) = english().find(text) else {
-        return false;
-    };
-    let last = english().find_iter(text).last().unwrap();
-    (!before.is_empty()
-        && literal_parts(
-            &format!("{}{}", tail(before, 48), &text[..first.start()]),
-            "",
-        ))
-        || (!after.is_empty()
-            && literal_parts("", &format!("{}{}", &text[last.end()..], head(after, 20))))
+    super::literal_context(before, after)
+        || [english(), spoken_aliases()].iter().any(|pattern| {
+            let mut tokens = pattern.find_iter(text);
+            let Some(first) = tokens.next() else {
+                return false;
+            };
+            let last = tokens.last().unwrap_or(first);
+            (!before.is_empty()
+                && literal_parts(
+                    &format!("{}{}", tail(before, 48), &text[..first.start()]),
+                    "",
+                ))
+                || (!after.is_empty()
+                    && literal_parts("", &format!("{}{}", &text[last.end()..], head(after, 20))))
+        })
 }
 
 fn literal_parts(left: &str, right: &str) -> bool {
@@ -105,11 +113,11 @@ fn literal_parts(left: &str, right: &str) -> bool {
         || left
             .rfind(['“', '”', '「', '」', '『', '』', '‘', '’'])
             .is_some_and(|i| left[i..].starts_with(['“', '「', '『', '‘']));
-    quoted || rx!(r"[a-zA-Z0-9_./\\@#$=:+%&?'\-]$|(?:变量|字段|参数|函数|命令|文件名|标识符|用户名|账号|名字|应用名|项目名|仓库名|叫做?|名为|命名为|缩写|识别成|误写成|写作|不是)(?:是|为)? *$").is_match(tail(left,24))
-        || rx!(r#"^([/\\@=(\x60”」』’"']|\.[A-Za-z0-9_])|^ *(?:这个词?|被)?(?:识别|拼错|听错|写错|名字|变量)"#).is_match(right)
+    quoted || rx!(r"[a-zA-Z0-9_./\\@#$=:+%&?'\-]$|(?:变量|字段|参数|函数|命令|文件名|标识符|用户名|登录名|[账帐][户号]|(?:^|[^a-zA-Z0-9_])(?i:id|username|login|account)|名字|应用名|项目名|仓库名|叫做?|名为|命名为|缩写|识别成|误写成|写作|不是) *(?:是|为)? *[:：=]? *$").is_match(tail(left,24))
+        || rx!(r#"^([/\\@=(\x60”」』’"']|\.[A-Za-z0-9_])|^ *(?:这个词?|被)?(?:识别|拼错|听错|写错|名字|变量|用户名|登录名|文件名|仓库名|项目名|应用名|[账帐][户号])"#).is_match(right)
 }
 
-fn sound(word: &str) -> Vec<u8> {
+pub(super) fn sound(word: &str) -> Vec<u8> {
     let mut key = Vec::new();
     for (i, c) in word.bytes().enumerate() {
         let consonant = match c {
@@ -150,7 +158,7 @@ pub(super) fn similarity(word: &str, name: &str) -> u8 {
     2 * u8::from(one_edit(&a, &b)) + u8::from(sounds_alike)
 }
 
-fn one_edit(a: &str, b: &str) -> bool {
+pub(super) fn one_edit(a: &str, b: &str) -> bool {
     if a.len().abs_diff(b.len()) > 1 {
         return false;
     }
@@ -175,7 +183,13 @@ fn one_edit(a: &str, b: &str) -> bool {
     }
 }
 
-pub(crate) fn resolve(text: String, protected: &[&str], before: &str, after: &str) -> String {
+pub(crate) fn resolve(
+    text: String,
+    protected: &[&str],
+    before: &str,
+    after: &str,
+    learn: bool,
+) -> String {
     let lexicon = super::lexicon::current();
     let reserved = |word: &str| custom(word, protected);
     let before = tail(before, 48);
@@ -215,6 +229,11 @@ pub(crate) fn resolve(text: String, protected: &[&str], before: &str, after: &st
                 .to_ascii_lowercase();
             lexicon.infer(lower, &l, &r)
         };
+        let personal = learn
+            .then(|| {
+                super::habits::preferred(word, &full[..m.start()], &full[m.end()..], protected)
+            })
+            .flatten();
         let pair = tokens.peek().and_then(|&n| {
             if !full[m.end()..n.start()].chars().all(|c| c == ' ')
                 || n.len() + word.len() > 32
@@ -234,7 +253,9 @@ pub(crate) fn resolve(text: String, protected: &[&str], before: &str, after: &st
                 });
             split.then_some((name, n.end()))
         });
-        let (name, stop) = if let Some(pair) = pair {
+        let (name, stop) = if let Some((ref name, 2..)) = personal {
+            (name.as_str(), m.end())
+        } else if let Some(pair) = pair {
             tokens.next();
             pair
         } else if let Some(name) = infer(&word.to_ascii_lowercase(), m.end())

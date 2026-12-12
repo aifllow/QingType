@@ -1,6 +1,7 @@
 mod art;
 mod dictate;
 mod hud;
+mod industry;
 mod lab;
 mod pad;
 mod preferences;

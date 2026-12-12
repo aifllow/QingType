@@ -1,0 +1,28 @@
+{
+  "thuocl": "a30ce79d895d01ab5132a5c74c29703ff7efb4cc",
+  "wanxiang": "216495b15990cb5402078dfdd6d1a499c7b5a788",
+  "sha256": {
+    "THUOCL_IT.txt": "e8cd42c9f5559735fa3bfb91515cbe051f991efd4a803038a1d5c0da85af3526",
+    "THUOCL_animal.txt": "bcdc95a32fe713d4bc32957ae26174e3b464908e318e821c9abb295e90249145",
+    "THUOCL_caijing.txt": "68e63d2009e59c6f388eeaa789d19b6a681657de3e8e56cc3479b21cd8548542",
+    "THUOCL_car.txt": "58ffd756b89e8574852bc72c254276a1d7fa8821342eb3cbf3be73ca33ab921c",
+    "THUOCL_chengyu.txt": "c339d5d6e37d4f8ecdcb82f2a02b7fdfc66796f0a5215155f2aff8a77e89a7eb",
+    "THUOCL_diming.txt": "ca5574399da5750a2c36dc373f36e31a66ed1f8a4b21646df6ca44ec0b888d89",
+    "THUOCL_food.txt": "084caa96ad4f976720003e9420097ba7cb5ddbb17f9f8c8f76bc4b8e0cc777fd",
+    "THUOCL_law.txt": "8ef1a5f41052ac95dedde88b167c5031a43b3e0211bf128b6125736cc76ef7b2",
+    "THUOCL_lishimingren.txt": "d0e5094016e6db8c55d363dc022f48f7b1753cf6d07e216f63cf522ce8e53605",
+    "THUOCL_medical.txt": "a01f39f1677af0b6a620bbc68bf293e8e436f06248b74adb625cd61d9ad7bbcd",
+    "jichu.dict.yaml": "97fbfcbd6c6c9d0bfa3fd0b8a19f9319700d669ad4fad0a469c2bff34de83560",
+    "diming.dict.yaml": "86052a3f42cabd25b31ff1e114028f29e3867e93a58e1c8b0a96f7200c708f8f",
+    "huaxue.dict.yaml": "b52d7872b5a56af3518a88151facc71f9ebadf591bf2cd77262dd31829235675",
+    "mingren.dict.yaml": "57b18decd3247f487c1f4e5ca0b5c3ccee981c0f631b2efe512ddcc895e90880",
+    "wuzhong.dict.yaml": "43fba7285d34b9195c8ece5d40a6488672a0620949354c55929424cb491f4747",
+    "yaopin.dict.yaml": "c6be437ba6f4bf97af50e3f2af17b5770740cf1bc11478b3442c3d09cfcc9d48",
+    "yixue.dict.yaml": "eaebd3e1e21be7d0ee8beb0cf337752a76ff8f21118bd77a14bdbd997159afa1",
+    "zi.dict.yaml": "72d19be950e11a71688b1991534f35ddc9a56fcbf6692baa7524cdf8be478777",
+    "duoyin.dict.yaml": "b1a4ecf0ce2d9cb047b186f5bc1c1c48e21cd22537d0104bc0a4390736331222",
+    "scope": "41ba4ac41b6a28a117c172dd22fc8cf31ff3902f79737cc22e22b9412af624f4",
+    "thuocl": "db4b8cca414db4cf487b933d07a0514f77caf44f9f3d392f2bc9d7ba0d511c58",
+    "wanxiang": "9e5f1b3c610b9c2da5c313bf81d577a7d1acec686bdb0384edefa6df0f90cd94"
+  }
+}

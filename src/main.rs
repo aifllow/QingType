@@ -34,11 +34,15 @@ fn run() -> Result<(), String> {
                         first.get_or_insert_with(|| start.elapsed().as_millis());
                     }
                     voice::Event::Finished {
-                        raw, text, notice, ..
+                        raw,
+                        text,
+                        notice,
+                        timing,
+                        ..
                     } => {
                         println!(
                             "{}",
-                            serde_json::json!({"first_ms":first,"total_ms":start.elapsed().as_millis(),"raw":raw,"text":text,"notice":notice})
+                            serde_json::json!({"timing":timing,"first_ms":first,"total_ms":start.elapsed().as_millis(),"raw":raw,"text":text,"notice":notice})
                         );
                         return Ok(());
                     }

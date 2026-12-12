@@ -2,7 +2,7 @@ name: SenseVoice
 on:
   push:
     branches: [main]
-    paths: [assets/models.json, examples/quality/voice, .github/workflows/voice.yml]
+    paths: [assets/models.json, 'lexicon/v2/**', 'src/voice/**', 'src/text/**', examples/quality/voice, .github/workflows/voice.yml]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libgtk-4-dev libadwaita-1-dev libibus-1.0-5 \
             libpinyin15 libpinyin-data libopencc1.1 libopencc-data \
-            espeak-ng ffmpeg jq wget ca-certificates tar bzip2
+            wamerican espeak-ng ffmpeg jq wget ca-certificates tar bzip2
       - name: 加载离线听写组件
         run: cargo run --release --locked -- install --models-only --no-llm --accept-terms
       - name: 回放合成样音

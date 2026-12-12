@@ -1,4 +1,4 @@
-use super::{Message, RATE, Session, Settings};
+use super::{Message, RATE, Session};
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Cursor, Read, Write},
@@ -157,7 +157,8 @@ pub(super) fn record(input: Input, session: &mut Session) -> io::Result<String> 
     unreachable!()
 }
 
-fn connect(prefs: &Settings, retry: bool) -> io::Result<(Process, UnixStream)> {
+fn connect(session: &Session, retry: bool) -> io::Result<(Process, UnixStream)> {
+    let prefs = &session.prefs;
     let (mut client, child) = UnixStream::pair()?;
     let worker = Process::spawn(
         Command::new("/proc/self/exe")
@@ -183,6 +184,16 @@ fn connect(prefs: &Settings, retry: bool) -> io::Result<(Process, UnixStream)> {
             }
             hints.push_str(&word.name);
         }
+        if prefs.use_context {
+            let context = format!(
+                "{} {}",
+                crate::text::tail(&session.before, 48),
+                crate::text::head(&session.after, 48)
+            );
+            if !crate::text::sensitive(&context) {
+                crate::text::lexicon::current().hotwords(&mut hints, &context);
+            }
+        }
     }
     writeln!(client, "{}", serde_json::json!([model, hints]))?;
     client.set_nonblocking(true)?;
@@ -191,7 +202,7 @@ fn connect(prefs: &Settings, retry: bool) -> io::Result<(Process, UnixStream)> {
 
 impl Capture {
     fn pump(&mut self, session: &mut Session, retry: bool) -> io::Result<String> {
-        let (_worker, mut pipe) = connect(&session.prefs, retry)?;
+        let (_worker, mut pipe) = connect(session, retry)?;
         let mut reader = BufReader::new(pipe.try_clone()?);
         let mut bytes = Vec::new();
         let mut writing = true;
@@ -204,6 +215,7 @@ impl Capture {
             let replay = matches!(self.input, Input::Wav(_));
             let limit = !replay && self.start.elapsed() >= cap;
             if !stopped && (limit || session.stopped()) {
+                session.stopped_at.get_or_insert_with(Instant::now);
                 stopped = true;
                 self.input.stop();
             }
@@ -228,6 +240,7 @@ impl Capture {
                 };
                 match n {
                     Ok(0) => {
+                        session.stopped_at.get_or_insert_with(Instant::now);
                         self.eof = true;
                         unexpected_eof = !stopped && !session.checking && !replay;
                     }

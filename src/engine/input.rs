@@ -263,7 +263,7 @@ impl Engine {
                     return true;
                 }
                 ENTER | KEYPAD_ENTER => {
-                    self.commit(self.composer.raw(), false, None);
+                    self.commit(self.composer.raw(), self.field.replacement.is_some(), None);
                     return true;
                 }
                 SPACE => {

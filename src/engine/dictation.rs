@@ -247,6 +247,7 @@ impl Engine {
                     text,
                     pcm,
                     notice,
+                    ..
                 } => {
                     if job.direct || text.is_empty() {
                         self.reset();

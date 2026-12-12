@@ -256,13 +256,47 @@ pub fn worker() -> io::Result<()> {
     let mut header = String::new();
     source.read_line(&mut header)?;
     let (model, hints): (String, String) = serde_json::from_str(&header)?;
+    let loader = thread::spawn(|| offline("sense", String::new()));
+    let (online, vad) = online()?;
+    run(source, &online, &vad, None, Some(loader), model, hints)
+}
+
+pub fn transcribe(paths: impl Iterator<Item = String>) -> io::Result<()> {
+    let model = offline("sense", String::new()).ok_or_else(|| io::Error::other("缺少听写模型"))?;
+    let (online, vad) = online()?;
+    for path in paths {
+        let super::capture::Input::Wav(wav) =
+            super::capture::Input::wav(std::path::Path::new(&path))?
+        else {
+            unreachable!()
+        };
+        vad.reset();
+        run(
+            wav,
+            &online,
+            &vad,
+            Some(&model),
+            None,
+            "sense".into(),
+            String::new(),
+        )?;
+    }
+    Ok(())
+}
+
+fn run(
+    mut source: impl Read,
+    online: &Online,
+    vad: &Vad,
+    loaded: Option<&Offline>,
+    mut loader: Option<thread::JoinHandle<Option<Offline>>>,
+    model: String,
+    hints: String,
+) -> io::Result<()> {
     let mut optional = (matches!(model.as_str(), "qwen06" | "qwen17") && available(&model))
         .then_some((model, hints));
     let mut review = None;
-    let loader = thread::spawn(|| offline("sense", String::new()));
-    let mut loader = Some(loader);
     let mut offline = None;
-    let (online, vad) = online()?;
     let mut phrase = Phrase::default();
     let (mut total, mut silent, mut energy, mut id) = (0usize, 0usize, 0f32, 0usize);
     let mut frame = [0.; FRAME];
@@ -306,10 +340,10 @@ pub fn worker() -> io::Result<()> {
         {
             offline = loader.take().and_then(|h| h.join().ok().flatten());
         }
-        phrase.update(&online, offline.as_ref(), boundary)?;
+        phrase.update(online, loaded.or(offline.as_ref()), boundary)?;
         if boundary && phrase.stream.is_some() {
-            let mut part = offline
-                .as_ref()
+            let mut part = loaded
+                .or(offline.as_ref())
                 .and_then(|asr| evidence::correct(asr, &phrase.audio))
                 .unwrap_or_else(|| Segment {
                     raw: phrase.live.clone(),
@@ -320,7 +354,8 @@ pub fn worker() -> io::Result<()> {
                 if (optional.is_some() || review.is_some())
                     && evidence::needs_review(&part.raw, &phrase.live)
                 {
-                    if let Some((name, words)) = optional.take() {
+                    if let Some((name, mut words)) = optional.take() {
+                        crate::text::lexicon::current().hotwords(&mut words, &part.raw);
                         review = Some(Review::begin(name, words));
                     }
                     if let Some(review) = &review {

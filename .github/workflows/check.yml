@@ -30,7 +30,18 @@ jobs:
       - name: 单元和集成测试
         run: cargo test --release --locked --all-targets
       - name: 核对模型清单与本地实测报告
-        run: examples/quality/voice --check
+        run: |
+          sha256sum --check --strict packaging/approved.sha256
+          examples/quality/voice --check
+          examples/corpus/verify --check
+      - name: 公共词库来源与逐字重建
+        run: |
+          cargo run --release --locked --example build_words -- --fetch
+          rev=$(jq -er .version lexicon/v2/latest.json)
+          cargo run --release --locked --example lexicon -- "$rev" dist/research15/words.json examples/words/score.json
+          git diff --quiet -- lexicon/v2/
+      - name: 行业词库候选与性能
+        run: cargo run --release --locked --example typing -- --packs lexicon/v2/industry
       - name: 检查词库命中率、误改率、延迟与内存
         shell: bash
         run: |

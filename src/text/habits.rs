@@ -6,7 +6,7 @@ use super::{
 use crate::config::{Settings, data, lock, read, write};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     hash::{BuildHasher, RandomState},
     io::Read,
@@ -20,13 +20,16 @@ const LIMIT: usize = 64;
 #[derive(Default, Serialize, Deserialize)]
 struct Table {
     rows: Vec<(String, String, String, u8)>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    salt: String,
 }
 static SNAPSHOT: Cache<Table> = Cache::new();
-fn scope(left: &str, right: &str) -> Option<&'static str> {
+fn scope<'a>(left: &'a str, right: &str) -> Option<&'a str> {
     let (l, r) = (tail(left, 32), head(right, 32));
     let near = format!("{l} {r}");
     if sensitive(&near)
         || private(&near)
+        || rx!(r"变量|字段|参数|标识符|函数|文件名|项目名|应用名|仓库名|名字|叫做|命名|缩写|写作|误写成|不是|收货|住址|快递|订单|护照|患者").is_match(&near)
         || rx!(r#"(?i)[\x60“”‘’「」『』《》"@#_/\\=~$%+\[\]{}<>]|[a-z0-9]\.[a-z0-9]"#)
             .is_match(&near)
         || rx!(r"[a-zA-Z0-9.\-]$|(?:叫|是我朋友) *$").is_match(l)
@@ -60,6 +63,9 @@ fn scope(left: &str, right: &str) -> Option<&'static str> {
         Some("file")
     } else if end && (l.is_empty() || l.ends_with(boundary)) {
         Some("standalone")
+    } else if end {
+        let adjacent = tail(l, 2);
+        (adjacent.chars().count() == 2 && adjacent.chars().all(han)).then_some(adjacent)
     } else {
         None
     }
@@ -101,11 +107,13 @@ fn available(a: &str, b: &str, protected: &[&str]) -> bool {
 }
 fn load() -> Result<Table, String> {
     let t: Table = read(&data().join(FILE)).map_err(|e| e.to_string())?;
-    if t.rows.len() > LIMIT
+    if !t.salt.is_empty() && !glib::uuid_string_is_valid(&t.salt)
+        || t.rows.len() > LIMIT
         || t.rows.iter().any(|(a, b, k, n)| {
             !valid(a, b)
                 || !(2..=8).contains(n)
-                || !matches!(k.as_str(), "task" | "tool" | "file" | "plan" | "standalone")
+                || !(matches!(k.as_str(), "task" | "tool" | "file" | "plan" | "standalone")
+                    || !t.salt.is_empty() && rx!(r"^:[a-f0-9]{32}$").is_match(k))
         })
     {
         return Err("无法读取共享词".into());
@@ -136,6 +144,9 @@ fn edit(epoch: Option<&str>, f: impl FnOnce(&mut Table)) -> Result<(), String> {
     }
     let mut t = load()?;
     f(&mut t);
+    if !t.rows.iter().any(|row| row.2.starts_with(':')) {
+        t.salt.clear();
+    }
     let path = data().join(FILE);
     if t.rows.is_empty() {
         if let Err(err) = std::fs::remove_file(path)
@@ -153,32 +164,71 @@ pub fn clear_habits() -> Result<(), String> {
     edit(None, |t| t.rows.clear())
 }
 pub fn forget_habit(a: &str, b: &str) -> Result<(), String> {
-    edit(None, |t| t.rows.retain(|(x, y, ..)| x != a || y != b))
+    edit(None, |t| {
+        t.rows
+            .retain(|(x, y, ..)| !x.eq_ignore_ascii_case(a) || y != b)
+    })
 }
-pub(super) fn apply(s: &str, left: &str, right: &str, protected: &[&str]) -> String {
-    let t = SNAPSHOT.get(|| load().unwrap_or_default());
+fn snapshot() -> std::sync::Arc<Table> {
+    SNAPSHOT.get(|| load().unwrap_or_default())
+}
+
+pub(super) fn protected_spellings() -> Vec<String> {
+    snapshot()
+        .rows
+        .iter()
+        .filter(|(word, ..)| word.is_ascii())
+        .map(|(word, ..)| word.clone())
+        .collect()
+}
+
+pub(crate) fn preferred(
+    heard: &str,
+    left: &str,
+    right: &str,
+    protected: &[&str],
+) -> Option<(String, u8)> {
+    let t = snapshot();
+    if !t.rows.iter().any(|(a, ..)| a.eq_ignore_ascii_case(heard)) {
+        return None;
+    }
+    let key = t.key(scope(left, right)?);
+    let (_, target, _, score) = t.rows.iter().find(|(a, b, k, _)| {
+        a.eq_ignore_ascii_case(heard) && b != heard && k == &key && available(a, b, protected)
+    })?;
+    Some((target.clone(), *score))
+}
+
+pub(super) fn apply(s: &str, left: &str, right: &str, protected: &[&str], spoken: bool) -> String {
+    let t = snapshot();
     let mut changes: Vec<_> = vec![];
-    for (a, b, kind, _) in &t.rows {
-        if !s.contains(a) || !available(a, b, protected) {
+    for (a, b, kind, score) in &t.rows {
+        if spoken && a.is_ascii() || !s.contains(a) || !available(a, b, protected) {
             continue;
         }
         for (i, _) in s.match_indices(a) {
             let end = i + a.len();
             let l = format!("{}{}", tail(left, 32), tail(&s[..i], 32));
             let r = format!("{}{}", head(&s[end..], 32), head(right, 32));
-            if scope(&l, &r) == Some(kind) {
-                changes.push((i, end, b))
+            if scope(&l, &r).is_some_and(|tag| t.key(tag) == *kind) {
+                changes.push((*score, a.len(), i, end, b))
             }
         }
     }
-    changes.sort_unstable();
-    let mut value = s.to_owned();
-    let mut limit = value.len();
-    for (start, end, b) in changes.into_iter().rev() {
-        if end <= limit {
-            value.replace_range(start..end, b);
-            limit = start
+    changes.sort_unstable_by(|a, b| b.cmp(a));
+    let mut accepted = BTreeMap::new();
+    for (_, _, start, end, b) in changes {
+        if accepted
+            .range(..end)
+            .next_back()
+            .is_none_or(|(_, (j, _))| *j <= start)
+        {
+            accepted.insert(start, (end, b));
         }
+    }
+    let mut value = s.to_owned();
+    for (start, (end, b)) in accepted.into_iter().rev() {
+        value.replace_range(start..end, b);
     }
     value
 }
@@ -212,12 +262,31 @@ fn compatible(a: &str, b: &str) -> bool {
 struct Change {
     old: String,
     new: String,
-    kind: &'static str,
+    kind: String,
     undo: bool,
     known: bool,
 }
 
+static LOCAL_SALT: LazyLock<String> = LazyLock::new(|| glib::uuid_string_random().to_string());
+
 impl Table {
+    fn key(&self, tag: &str) -> String {
+        if tag.is_ascii() {
+            return tag.to_owned();
+        }
+        use blake2::{Blake2b, Digest, digest::consts::U16};
+        let salt = if self.salt.is_empty() {
+            &*LOCAL_SALT
+        } else {
+            &self.salt
+        };
+        let hash = Blake2b::<U16>::new()
+            .chain_update(salt)
+            .chain_update(tag)
+            .finalize();
+        format!(":{hash:x}")
+    }
+
     fn merge(&mut self, change: Change) {
         let Change {
             old,
@@ -228,11 +297,11 @@ impl Table {
         } = change;
         if undo {
             self.rows
-                .retain(|(a, b, k, _)| a != &new || b != &old || k != kind);
+                .retain(|(a, b, k, _)| !a.eq_ignore_ascii_case(&new) || b != &old || k != &kind);
         } else if let Some(i) = self
             .rows
             .iter()
-            .position(|(a, _, k, _)| a == &old && k == kind)
+            .position(|(a, _, k, _)| a.eq_ignore_ascii_case(&old) && k == &kind)
         {
             let (_, target, _, count) = &mut self.rows[i];
             if target == &new {
@@ -242,13 +311,21 @@ impl Table {
             } else {
                 self.rows.remove(i);
             }
-        } else if !known && !self.rows.iter().any(|(a, _, k, _)| a == &new && k == kind) {
+        } else if !known
+            && !self
+                .rows
+                .iter()
+                .any(|(a, _, k, _)| a.eq_ignore_ascii_case(&new) && k == &kind)
+        {
             if self.rows.len() == LIMIT
                 && let Some((i, _)) = self.rows.iter().enumerate().min_by_key(|(_, row)| row.3)
             {
                 self.rows.remove(i);
             }
-            self.rows.push((old, new, kind.into(), 2))
+            if kind.starts_with(':') && self.salt.is_empty() {
+                self.salt.clone_from(&LOCAL_SALT);
+            }
+            self.rows.push((old, new, kind, 2))
         }
     }
 }
@@ -347,7 +424,7 @@ impl Learner {
             old = old[i..j].into();
             new = new[i..j].into();
         }
-        let Some(kind) = scope(&before, &after) else {
+        let Some(tag) = scope(&before, &after) else {
             return;
         };
         let manual = super::words::snapshot();
@@ -358,16 +435,18 @@ impl Learner {
             return;
         }
         self.sync();
+        let snapshot = snapshot();
+        let kind = snapshot.key(tag);
         self.votes.retain(|_, t| t.elapsed().as_secs() < 600);
-        self.votes.remove(&self.salt.hash_one((&new, &old, kind)));
-        let key = self.salt.hash_one((&old, &new, kind));
+        let vote = |a: &str, b: &str| self.salt.hash_one((a.to_ascii_lowercase(), b, &kind));
+        self.votes.remove(&vote(&new, &old));
+        let key = vote(&old, &new);
         self.ready
-            .retain(|c| c.kind != kind || c.old != new || c.new != old);
-        let snapshot = SNAPSHOT.get(|| load().unwrap_or_default());
+            .retain(|c| c.kind != kind || !c.old.eq_ignore_ascii_case(&new) || c.new != old);
         let undo = snapshot
             .rows
             .iter()
-            .any(|(a, b, k, _)| a == &new && b == &old && k == kind);
+            .any(|(a, b, k, _)| a.eq_ignore_ascii_case(&new) && b == &old && k == &kind);
         if !undo && (!forward || self.votes.remove(&key).is_none()) {
             if self.votes.len() >= LIMIT {
                 self.votes.clear()
@@ -380,7 +459,7 @@ impl Learner {
         let known = snapshot
             .rows
             .iter()
-            .any(|(a, _, k, _)| a == &old && k == kind);
+            .any(|(a, _, k, _)| a.eq_ignore_ascii_case(&old) && k == &kind);
         if self.ready.len() == LIMIT {
             self.ready.remove(0);
         }
@@ -417,7 +496,7 @@ fn competing_corrections() {
     let vote = |new: &str| Change {
         old: "时间".into(),
         new: new.into(),
-        kind: "task",
+        kind: "task".into(),
         undo: false,
         known: false,
     };

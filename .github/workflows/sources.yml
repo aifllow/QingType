@@ -1,0 +1,20 @@
+name: 公共词库上游
+on:
+  schedule:
+    - cron: '17 2 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 核对词表、文档与许可
+        shell: bash
+        run: examples/words/watch | tee -a "$GITHUB_STEP_SUMMARY"

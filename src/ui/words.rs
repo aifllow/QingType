@@ -55,7 +55,8 @@ fn preview(entry: &adw::EntryRow, sample: &'static str, class: &str) -> gtk::Lab
 }
 
 pub(super) fn build(page: &gtk::Box, ui: &Ui) {
-    let [phrases, names] = sections(page, "词库", ["个人短语", "共享专名"]);
+    let [phrases, names, industry] = sections(page, "词库", ["个人短语", "共享专名", "行业词库"]);
+    super::industry::build(&industry, ui);
     for (page, shared, example, phrase) in [
         (phrases, false, "shfg", "稍后发给你"),
         (names, true, "nd", "NeoDesk"),

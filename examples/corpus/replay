@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+root="$PWD/dist/research15"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+cargo build --release --locked --example transcribe
+mkdir -p "$root/raw"
+(( $# )) || exit 2
+isolated=$(mktemp -d)
+trap 'find -P "$isolated" -depth -delete' EXIT
+mkdir "$isolated/qingyan"
+ln -s "${XDG_DATA_HOME:-$HOME/.local/share}/qingyan/runtime" "$isolated/qingyan/runtime"
+jq -r '(.stream + .sense) | to_entries[] | "\(.value[1])  \(.key)"' assets/models.json \
+    | (cd "$isolated/qingyan/runtime" && sha256sum --check --strict --status -)
+export XDG_DATA_HOME=$isolated XDG_CONFIG_HOME=$isolated XDG_CACHE_HOME=$isolated
+for split in "$@"; do
+    [[ $split =~ ^(train|validation|test|tai|aishell|zh)$ ]] || exit 2
+    dir=$(mktemp -d "$isolated/.stage.XXXXXXXX")
+    cut -f3 "$root/corpus/$split.tsv" | split -d -a 4 -l 36 - "$dir/id."
+    printf '%s\n' "$dir"/id.???? | xargs -d '\n' -P "${JOBS:-4}" -n1 bash -c '
+        set -eo pipefail
+        target/release/examples/transcribe <"$0" | grep -E "^..(Segment|Done)" > "$0.log"
+        test "$(grep -c ^..Done "$0.log")" = "$(wc -l < "$0")"'
+    cat "$dir"/id.????.log > "$dir/data"
+    mv "$dir/data" "$root/raw/$split.jsonl"
+    sha256sum assets/models.json Cargo.lock src/voice/{decode,evidence}.rs examples/transcribe.rs \
+        "$root/corpus/$split.tsv" "$root/raw/$split.jsonl" > "$root/raw/$split.sha256"
+    find "$dir" -depth -delete
+done

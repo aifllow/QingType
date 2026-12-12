@@ -1,0 +1,38 @@
+{
+  "en.dict.yaml": {
+    "name": "amzxyz · 万象英文",
+    "license": "CC-BY-4.0",
+    "url": "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/216495b15990cb5402078dfdd6d1a499c7b5a788/dicts/en.dict.yaml",
+    "sha256": "3caf6a21c09c3b92a5167223a6a09f10b7fee0e32ffdb62415bbc0a946dcf551"
+  },
+  "mixed.dict.yaml": {
+    "name": "amzxyz · 万象混输",
+    "license": "CC-BY-4.0",
+    "url": "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/216495b15990cb5402078dfdd6d1a499c7b5a788/dicts/mixed.dict.yaml",
+    "sha256": "7985fcbb897da478c0a5836be464a0ec411bc5181ef6858df0876016de6e69cd"
+  },
+  "pinyin.dict.yaml": {
+    "name": "amzxyz · 万象基础词",
+    "license": "CC-BY-4.0",
+    "url": "https://raw.githubusercontent.com/amzxyz/rime-wanxiang-data/216495b15990cb5402078dfdd6d1a499c7b5a788/dicts/jichu.dict.yaml",
+    "sha256": "97fbfcbd6c6c9d0bfa3fd0b8a19f9319700d669ad4fad0a469c2bff34de83560"
+  },
+  "it.txt": {
+    "name": "THUNLP · THUOCL IT",
+    "license": "MIT",
+    "url": "https://raw.githubusercontent.com/thunlp/THUOCL/a30ce79d895d01ab5132a5c74c29703ff7efb4cc/data/THUOCL_IT.txt",
+    "sha256": "e8cd42c9f5559735fa3bfb91515cbe051f991efd4a803038a1d5c0da85af3526"
+  },
+  "lang.yml": {
+    "name": "GitHub, Inc. · Linguist",
+    "license": "MIT",
+    "url": "https://raw.githubusercontent.com/github-linguist/linguist/ebda35ed17a8c60935e25f0a9845507b1417e479/lib/linguist/languages.yml",
+    "sha256": "bd94f41e98cbba24ccd0aa4349fa785a908e0a00dafdca878b14ba3d14f2b0ef"
+  },
+  "zh": {
+    "name": "Kubernetes Authors · Kubernetes 中文文档",
+    "license": "CC-BY-4.0",
+    "url": "https://github.com/kubernetes/website/tree/cc19388ff745f6e1c5e887d228308c10290fcb22/content/zh-cn/docs/concepts",
+    "sha256": "ee5637c48a42eab1d466c090bc18971b222c8f0cc33252cf78ed21914c4094c2"
+  }
+}

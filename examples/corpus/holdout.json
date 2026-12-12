@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "sha256": "11f3e7558e4c782ec88cb745d96b5c85e918f5b908bb7830fdfb3dbf8e91e1d3",
+  "test": {
+    "samples": 373,
+    "reference": 952,
+    "raw": 572,
+    "base": 572,
+    "dictionary": 582,
+    "hits": 605,
+    "predicted": 876,
+    "changed": 36,
+    "improved": 32,
+    "lost": 0,
+    "unchanged_score": 4,
+    "unseen": 163,
+    "unseen_hits": 72,
+    "missing": 19,
+    "clean": 114,
+    "damaged": 0
+  }
+}

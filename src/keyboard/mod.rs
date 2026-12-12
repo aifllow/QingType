@@ -88,6 +88,7 @@ pub struct Choice {
     pub text: String,
     pub corrected: String,
     pub contextual: String,
+    pub(crate) shared: bool,
     mode: Mode,
     span: Span,
 }
@@ -167,6 +168,8 @@ impl Composer {
             .semantic
             .then(|| Model::load(&data.join("runtime/context")))
             .flatten();
+        text::lexicon::current();
+        crate::install::industry::warmup();
         let mut decoder = Decoder::new()?;
         if prefs.mixed {
             mixed::warmup();
@@ -472,6 +475,8 @@ impl Composer {
             }
         }
         let active = self.active;
+        let lexicon = text::lexicon::current();
+        let mut extra = Vec::new();
         let mut items: Vec<_> = self
             .personal(&raw, &self.learn_hint)
             .into_iter()
@@ -479,14 +484,21 @@ impl Composer {
             .collect();
         self.personalized = !items.is_empty() && !self.custom(&lower);
         if raw == lower && !self.literal_context && self.fixed.is_none() {
-            let lexicon = text::lexicon::current();
-            if let Some(phrase) = lexicon
-                .phrase(&self.learn_hint)
-                .or_else(|| lexicon.phrase(&raw))
-            {
+            let code = self.learn_hint.replace(' ', "");
+            if let Some(phrase) = lexicon.phrase(&code).or_else(|| lexicon.phrase(&raw)) {
                 items.push(Choice::new(phrase.into(), active));
             }
+            let mut collect = |key: &str| {
+                extra.extend(crate::install::industry::lookup(key));
+                extra.extend(lexicon.supplement.get(key).cloned());
+            };
+            collect(&raw);
+            if !code.is_empty() && code != raw {
+                collect(&code)
+            }
+            extra.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
         }
+        let preserve = items.len();
         if mixed && let Some(s) = self.suggest_mixed(&raw, &lower, best) {
             items.push(Choice::new(s, active));
         }
@@ -573,6 +585,34 @@ impl Composer {
             }
             items.insert(if promote { 0 } else { 2.min(items.len()) }, fix);
         }
+        if mixed
+            && raw.len() >= 4
+            && !self.literal_context
+            && lexicon.canonical(&lower).is_none()
+            && let Some((name, weight)) = lexicon.lookup(&lower)
+        {
+            let pos = if !exact && weight >= 100 {
+                preserve
+            } else {
+                preserve + 2
+            };
+            let word = if raw == lower { name } else { &raw };
+            items.insert(pos.min(items.len()), Choice::new(word.into(), active));
+        }
+        let mut pos = preserve + usize::from(adapted);
+        for (word, weight) in extra {
+            let len = word.chars().count();
+            let strong = len >= 4 || len == 3 && weight >= 80;
+            if !strong {
+                pos = pos.max(1)
+            }
+            if items.iter().take(pos).any(|c| c.text == word) {
+                continue;
+            }
+            items.insert(pos.min(items.len()), Choice::new(word, active));
+            self.covered = true;
+            pos += 1;
+        }
         items.push(Choice::new(raw, active));
         self.choices.clear();
         for item in items {
@@ -593,18 +633,39 @@ impl Composer {
             || self.has_prefix()
             || self.personalized
             || self.forgotten
-            || self.learn_hint.is_empty()
         {
             return;
         }
         let first = &self.choices[0];
-        if !first.corrected.is_empty()
-            || !han(&first.text)
-            || first.text.chars().count() != self.learn_hint.split_whitespace().count()
-        {
+        if !first.corrected.is_empty() {
             return;
         }
+        let whole = !self.learn_hint.is_empty()
+            && han(&first.text)
+            && first.text.chars().count() == self.learn_hint.split_whitespace().count();
         let after = self.context.field.as_ref().map_or("", |(_, s)| s.as_str());
+        let source = if whole { &first.text } else { &self.keys };
+        if self.prefs.shared()
+            && (whole || self.prefs.mixed && self.learn_hint.is_empty())
+            && let Some((target, score)) =
+                text::preferred(&self.prefs, source, self.preceding(), after)
+            && target != first.text
+        {
+            let mut suggestion = Choice::new(target, first.mode);
+            suggestion.contextual = source.clone();
+            suggestion.shared = true;
+            self.choices.retain(|c| c.text != suggestion.text);
+            if score >= 4 && self.choices[0].text != suggestion.contextual {
+                self.choices.retain(|c| c.text != suggestion.contextual);
+                self.choices
+                    .insert(0, Choice::new(suggestion.contextual.clone(), self.active));
+            }
+            self.choices.insert(usize::from(score < 4), suggestion);
+            return;
+        }
+        if !whole {
+            return;
+        }
         let changed = text::suggest(&first.text, &self.prefs, self.preceding(), after);
         let (revised, original) = match (changed, displaced) {
             (Some(value), _) if !value.is_empty() && value != first.text => (value, first.clone()),

@@ -16,6 +16,7 @@ export CFLAGS CXXFLAGS="$CFLAGS"
 
 [[ $(dpkg --print-architecture) == amd64 ]] || { echo '仅支持 amd64' >&2; exit 1; }
 desktop-file-validate packaging/*.desktop
+sha256sum --check --strict packaging/approved.sha256
 mkdir -p dist
 work=$(mktemp -d "$PWD/dist/.build-XXXXXXXX")
 trap 'find "$work" -depth -delete' EXIT
@@ -54,6 +55,8 @@ test -s "$work/NOTICE.txt"
 install -m644 LICENSE "$doc/copyright"
 ln -s copyright "$doc/LICENSE"
 install -m644 THIRD_PARTY.md Cargo.lock "$work/NOTICE.txt" "$doc/"
+install -Dm644 -t "$doc/docs" docs/{sources,industry,corpus,lexicon}.md
+install -Dm644 -t "$doc/docs/licenses" docs/licenses/*.txt
 install -Dm644 assets/models.json "$doc/assets/models.json"
 install -Dm644 -t "$doc/packaging" packaging/{notices,native-notices}
 if grep -raqF -e "$PWD/" -e "${CARGO_HOME:-$HOME/.cargo}/" -e "$HOME/.cache/" "$root/usr"; then

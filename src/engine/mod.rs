@@ -386,7 +386,11 @@ impl Engine {
                     abbreviate(&current.contextual, 10),
                     abbreviate(&current.text, 10)
                 );
-                &[("空格", "采用"), ("2", "原候选")]
+                if c.pos == 0 {
+                    &[("空格", "采用"), ("2", "原候选")]
+                } else {
+                    &[("空格", "采用"), ("1", "原候选")]
+                }
             } else if c.personalized && c.pos == 0 {
                 detail = "已学词".into();
                 &[("Ctrl + Del", "忘记"), ("空格", "选词")]
@@ -461,7 +465,13 @@ impl Engine {
             && c.fixed.is_none()
             && !c.literal_context
             && c.choices[0].corrected.is_empty())
-        .then(|| c.choices[0].text.clone());
+        .then(|| {
+            if c.choices[pos].shared {
+                c.choices[pos].contextual.clone()
+            } else {
+                c.choices[0].text.clone()
+            }
+        });
         if let Some(text) = c.select(pos) {
             self.commit(text, true, previous)
         } else {

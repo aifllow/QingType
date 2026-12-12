@@ -157,7 +157,7 @@ fn corroborate<'a>(
 fn vocabulary(text: &str, other: &str, local: &str, reserved: &[&str]) -> String {
     let lexicon = lexicon::current();
     let text = if !other.is_empty() && text.contains(' ') && skeleton(text) != skeleton(other) {
-        terms::resolve(text.to_owned(), reserved, "", "")
+        terms::resolve(text.to_owned(), reserved, "", "", false)
     } else {
         text.to_owned()
     };
@@ -189,17 +189,45 @@ fn vocabulary(text: &str, other: &str, local: &str, reserved: &[&str]) -> String
         }
         word.to_owned()
     });
-    let result = re!(r"乌[班邦本布斑]图|乌班兔").replace_all(&result, "Ubuntu");
-    re!(r"(青年|[轻清青][岩颜盐]|[清青]言)的?输入法")
-        .replace_all(&result, "轻言输入法")
+    terms::spoken_aliases()
+        .replace_all(&result, |cap: &regex::Captures| {
+            let m = cap.get(0).unwrap();
+            let overlaps = reserved.iter().any(|name| {
+                result
+                    .match_indices(name)
+                    .any(|(i, _)| i < m.end() && i + name.len() > m.start())
+            });
+            if overlaps || literal(&result, m) {
+                m.as_str().to_owned()
+            } else if m.as_str().starts_with('乌') {
+                "Ubuntu".to_owned()
+            } else {
+                "轻言输入法".to_owned()
+            }
+        })
         .into_owned()
 }
 
 impl Segment {
+    pub(super) fn candidates(
+        &mut self,
+        prefs: &crate::config::Settings,
+    ) -> Vec<crate::text::rank::Decision> {
+        crate::text::with_reserved(prefs, |reserved| {
+            self.prepared = vocabulary(&self.prepared, &self.alternate, &self.local, reserved);
+            lexicon::current().decisions(
+                &self.prepared,
+                [&self.alternate, &self.local, &self.live],
+                reserved,
+            )
+        })
+    }
+
     pub(super) fn prepare(&mut self, prefs: &crate::config::Settings) {
-        self.prepared = crate::text::with_reserved(prefs, |reserved| {
-            vocabulary(&self.prepared, &self.alternate, &self.local, reserved)
-        });
+        let choices = self.candidates(prefs);
+        if let Some(model) = &lexicon::current().model {
+            model.rewrite(&mut self.prepared, &choices);
+        }
         self.alternate = String::new();
         self.local = String::new();
     }
@@ -361,9 +389,23 @@ pub(super) fn choose(fast: &str, live: &str, second: &str, reserved: &[&str]) ->
     if second.contains('\n') || fancy!(r"(.{2,12})\1{3,}").is_match(&second).unwrap_or(true) {
         return None;
     }
-    let second = terms::resolve(vocabulary(&second, "", "", reserved), reserved, "", "");
+    let second = terms::resolve(
+        vocabulary(&second, "", "", reserved),
+        reserved,
+        "",
+        "",
+        false,
+    );
     let supported = vocabulary(fast, &second, live, reserved);
-    if !guard::protected(&supported, &second) {
+    if !guard::protected(&supported, &second)
+        || reserved
+            .iter()
+            .any(|name| supported.matches(name).count() != second.matches(name).count())
+        || terms::spoken_aliases().find_iter(&supported).any(|m| {
+            literal(&supported, m)
+                && supported.matches(m.as_str()).count() != second.matches(m.as_str()).count()
+        })
+    {
         return None;
     }
     let (a, b) = (compact(&supported), compact(&second));
@@ -450,6 +492,35 @@ mod tests {
             vocabulary("更新get upub的分支。", "更新gitthub的分支。", ""),
             "更新GitHub的分支。"
         );
+    }
+
+    #[test]
+    fn literal_and_personal_names_survive_both_passes() {
+        for s in ["路径/乌班图/账户", "仓库名为青岩输入法", "保留“乌班图”"]
+        {
+            assert_eq!(vocabulary(s, "", ""), s);
+        }
+        for (s, name) in [
+            ("请使用青岩输入法", "青岩"),
+            ("请使用乌班图", "乌班图"),
+            ("试试新青年输入法", "新青年"),
+        ] {
+            assert_eq!(super::vocabulary(s, "", "", &[name]), s);
+        }
+        assert_eq!(vocabulary("请使用乌班图。", "", ""), "请使用Ubuntu。");
+        let s = "今天试试青岩输入法。";
+        assert!(super::choose(s, "", "今天试试轻言输入法。", &["青岩"]).is_none());
+        assert!(choose("保存到/青岩输入法", "", "保存到/轻言输入法").is_none());
+        for (s, left, right) in [
+            ("青岩输入法", "项目名是", ""),
+            ("乌班图", "/opt/", ""),
+            ("青岩输入法", "", "/目录"),
+            ("ktHub", "我的 ID 是 ", " 仓库"),
+            ("ktHub", "打开", " 项目名"),
+        ] {
+            assert!(terms::protected_edge(s, left, right));
+        }
+        assert!(!terms::protected_edge("ktHub", "提交到 ", " 仓库"));
     }
 
     #[test]

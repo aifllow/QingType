@@ -6,8 +6,9 @@ use crate::{
 use serde::Deserialize;
 use std::{fs::File, path::Path};
 
-const ROOT: &str = "https://raw.githubusercontent.com/aifllow/QingType/main/lexicon";
-const STAMP: &str = "lexicon-check.json";
+pub(super) const ROOT: &str =
+    "https://raw.githubusercontent.com/aifllow/QingType/lexicon-stable/lexicon/v2";
+const STAMP: &str = "lexicon-v2-check.json";
 const INVALID: &str = "词库校验失败，保留原版";
 
 #[derive(Deserialize)]
@@ -73,6 +74,9 @@ pub fn sync(automatic: bool) -> Result<bool, String> {
         }
         None => false,
     };
+    if automatic {
+        let _ = super::industry::sync();
+    }
     let _ = config::write(&reminder::cache(STAMP), &lexicon::current().version);
     Ok(changed)
 }
@@ -83,7 +87,7 @@ mod tests {
 
     #[test]
     fn published_lexicon() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lexicon");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lexicon/v2");
         let (version, bytes) = local(&root).unwrap();
         let latest = root
             .read_dir()

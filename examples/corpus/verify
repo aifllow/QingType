@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+report=examples/corpus/results.json
+data=dist/research15
+digest=$(sha256sum assets/models.json lexicon/v2/latest.json lexicon/v2/industry/catalog.json \
+    examples/corpus/{fetch,replay,verify} examples/ranker.rs src/voice/{corpus,evidence,decode,punctuation,mod}.rs src/text/{rank,terms,mod,lexicon}.rs | sha256sum | cut -c1-64)
+
+jq -e --arg sha "$(sha256sum lexicon/v2/2.json | cut -c1-64)" '
+    .sha256==$sha and .version==2 and (.test | .samples==373 and .reference==952
+    and .lost==0 and .damaged==0 and .hits>=.base and .hits>=.dictionary)
+' examples/corpus/holdout.json >/dev/null
+verify() {
+    jq -e --arg digest "$digest" '
+        .digest == $digest and ([.validation, .tai, .aishell, .zh] |
+        map(.samples) == [213,20,40,655] and
+        all(.[]; .lost==0 and .damaged==0 and .hits>=.base and .hits>=.raw
+            and .improved+.unchanged_score==.changed and .hits<=.reference))
+        and .validation.reference==851 and .tai.reference==74
+        and .validation.hits>=607 and .tai.hits>=54
+        and .aishell.changed==0 and .zh.changed==0
+    ' "$1" >/dev/null || { echo '请复查真人回放与误改' >&2; exit 1; }
+}
+case ${1:-} in
+    --check) verify "$report" ;;
+    --record)
+        for split in validation tai aishell zh; do
+            sha256sum --check --strict --quiet "$data/raw/$split.sha256" || {
+                echo "请用当前识别器重新回放 $split" >&2
+                exit 1
+            }
+        done
+        cargo run --release --locked --example ranker -- validation tai aishell zh
+        jq -s --arg digest "$digest" '{digest:$digest,validation:.[0],tai:.[1],aishell:.[2],zh:.[3]}' \
+            "$data"/{validation,tai,aishell,zh}.json > "$data/results.json"
+        verify "$data/results.json"
+        cp "$data/results.json" "$report"
+        ;;
+    *) echo '用法　verify --record 或 --check' >&2; exit 2 ;;
+esac
