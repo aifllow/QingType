@@ -68,6 +68,22 @@ fn spoken_terms() {
     ] {
         assert_eq!(text::smart(keep, &p, "", ""), keep);
     }
+    assert_eq!(text::smart("ktHub", &p, "提交到 ", ""), "GitHub");
+    assert_eq!(
+        text::smart("get upub", &p, "在 ", " 上编辑 readme"),
+        "GitHub"
+    );
+    for (left, right) in [
+        ("仓库名为 ", ""),
+        ("仓库“", "”"),
+        ("仓库 abc", "xyz"),
+        ("仓库。", ""),
+    ] {
+        assert_eq!(text::smart("ktHub", &p, left, right), "ktHub");
+    }
+    p.use_context = false;
+    assert_eq!(text::smart("ktHub", &p, "提交到 ", ""), "ktHub");
+    p.use_context = true;
     let custom = Entry {
         name: "KTHub".into(),
         alias: "凯特站".into(),
@@ -89,6 +105,10 @@ fn spoken_terms() {
         },
     );
     assert_eq!(text::smart("ktHub 的仓库", &p, "", ""), "KiteHub 的仓库");
+    p.glossary.get_mut("kt").unwrap().name = "轻言ktHub".into();
+    p.glossary.get_mut("kt").unwrap().alias.clear();
+    let mixed = "我在项目里用轻言ktHub";
+    assert_eq!(text::smart(mixed, &p, "", ""), mixed);
     let result = qingyan::voice::edit("提交到 gtLab 的分支。", &p, "");
     let event = result.events.recv().unwrap();
     assert!(

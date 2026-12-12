@@ -1,6 +1,6 @@
 use super::{
     field::Correction,
-    han, head, rx, tail,
+    han, head, lexicon, rx, tail, terms,
     words::{Cache, sensitive, validate},
 };
 use crate::config::{Settings, data, lock, read, write};
@@ -35,7 +35,8 @@ fn scope(left: &str, right: &str) -> Option<&'static str> {
         return None;
     }
     let (l, r) = (l.trim_end(), r.trim_start());
-    if rx!(r"^(输入法|应用|软件|系统|工具|浏览器|平台|版本|客户端|项目|模型)").is_match(r)
+    if rx!(r"^的?(输入法|应用|软件|系统|工具|浏览器|平台|版本|客户端|项目|模型|仓库|代码库)")
+        .is_match(r)
     {
         return Some("tool");
     }
@@ -44,7 +45,8 @@ fn scope(left: &str, right: &str) -> Option<&'static str> {
     if !end && !rx!(r"^(的|后|了|时|并|和|再|然后|还是|以后)").is_match(r) {
         return None;
     }
-    if rx!(r"(安装|运行|测试|使用|升级|打开|下载|启动|切换到|卸载|部署)$").is_match(l)
+    if rx!(r"(安装|运行|测试|使用|升级|打开|下载|启动|切换到|卸载|部署|推送到|提交到|同步到)$")
+        .is_match(l)
     {
         Some("tool")
     } else if rx!(r"(处理|排查|跟踪|上报|响应|触发|监听|订阅|捕获|调查|解决)$").is_match(l)
@@ -70,15 +72,32 @@ fn valid(a: &str, b: &str) -> bool {
         return false;
     }
     if a.is_ascii() {
-        return a.eq_ignore_ascii_case(b)
+        return a.len() <= 12
             && rx!(r"^[a-zA-Z]{3,12}$").is_match(b)
-            && crate::keyboard::canonical(b);
+            && (a.eq_ignore_ascii_case(b)
+                || b.bytes().any(|c| c.is_ascii_uppercase()) && terms::near(a, b));
     }
     let safe = |s: &str| {
         rx!(r"^[㐀-鿿]{2,5}$").is_match(s)
             && !rx!(r"[零〇一二三四五六七八九十百千万亿两你我他它她谁们的了吗请]|是否|需要|可以|同意|取消|确定|应该|保证|开启|关闭|打开|关机|禁止|允许|确认|删除|停止|保留|修改|放弃|接受|执行|发送").is_match(s)
     };
     a.chars().count() == b.chars().count() && safe(a) && safe(b) && validate("qy", b, a).is_ok()
+}
+fn available(a: &str, b: &str, protected: &[&str]) -> bool {
+    if a.is_ascii() {
+        let words = lexicon::current();
+        if words.canonical(b) != Some(b) || words.canonical(a).is_some_and(|name| name != b) {
+            return false;
+        }
+    }
+    if protected.is_empty() {
+        return true;
+    }
+    let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+    !protected.iter().any(|w| {
+        let w = w.to_ascii_lowercase();
+        w.contains(&a) || w.contains(&b) || a.contains(&w) || b.contains(&w)
+    })
 }
 fn load() -> Result<Table, String> {
     let t: Table = read(&data().join(FILE)).map_err(|e| e.to_string())?;
@@ -140,10 +159,7 @@ pub(super) fn apply(s: &str, left: &str, right: &str, protected: &[&str]) -> Str
     let t = SNAPSHOT.get(|| load().unwrap_or_default());
     let mut changes: Vec<_> = vec![];
     for (a, b, kind, _) in &t.rows {
-        if protected
-            .iter()
-            .any(|w| w.contains(a) || w.contains(b) || a.contains(w) || b.contains(w))
-        {
+        if !s.contains(a) || !available(a, b, protected) {
             continue;
         }
         for (i, _) in s.match_indices(a) {
@@ -221,12 +237,16 @@ impl Table {
             let (_, target, _, count) = &mut self.rows[i];
             if target == &new {
                 *count = (*count + 2).min(8)
+            } else if *count > 2 {
+                *count -= 2
             } else {
                 self.rows.remove(i);
             }
         } else if !known && !self.rows.iter().any(|(a, _, k, _)| a == &new && k == kind) {
-            if self.rows.len() == LIMIT {
-                self.rows.remove(0);
+            if self.rows.len() == LIMIT
+                && let Some((i, _)) = self.rows.iter().enumerate().min_by_key(|(_, row)| row.3)
+            {
+                self.rows.remove(i);
             }
             self.rows.push((old, new, kind.into(), 2))
         }
@@ -273,20 +293,31 @@ impl Learner {
     }
 
     pub fn observe(&mut self, proof: Correction, prefs: &Settings) {
+        if !prefs.shared() {
+            self.votes.clear();
+            self.ready.clear();
+            return;
+        }
         let Correction {
             mut old,
             mut new,
             mut before,
             mut after,
         } = proof;
-        if old == new
-            || super::protected(prefs, &super::words::snapshot())
-                .iter()
-                .any(|s| s.contains(&old) || s.contains(&new))
-        {
+        if old == new {
             return;
         }
-        if old.len() == new.len()
+        if !old.is_ascii()
+            && let Some(a) = terms::english().find(&old)
+            && let Some(b) = terms::english().find(&new)
+            && old[..a.start()].trim_end() == new[..b.start()].trim_end()
+            && old[a.end()..].trim_start() == new[b.end()..].trim_start()
+        {
+            before.push_str(&old[..a.start()]);
+            after.insert_str(0, &old[a.end()..]);
+            old = a.as_str().into();
+            new = b.as_str().into();
+        } else if old.len() == new.len()
             && old
                 .chars()
                 .chain(new.chars())
@@ -319,8 +350,11 @@ impl Learner {
         let Some(kind) = scope(&before, &after) else {
             return;
         };
-        let forward = valid(&old, &new);
-        if !forward && !valid(&new, &old) {
+        let manual = super::words::snapshot();
+        let protected = super::protected(prefs, &manual);
+        let permitted = |a, b| valid(a, b) && available(a, b, &protected);
+        let forward = permitted(&old, &new);
+        if !forward && !permitted(&new, &old) {
             return;
         }
         self.sync();
@@ -329,13 +363,6 @@ impl Learner {
         let key = self.salt.hash_one((&old, &new, kind));
         self.ready
             .retain(|c| c.kind != kind || c.old != new || c.new != old);
-        if self
-            .ready
-            .iter()
-            .any(|c| c.kind == kind && c.old == old && c.new == new)
-        {
-            return;
-        }
         let snapshot = SNAPSHOT.get(|| load().unwrap_or_default());
         let undo = snapshot
             .rows
@@ -369,11 +396,38 @@ impl Learner {
 #[test]
 fn scopes() {
     assert_eq!(scope("请处理", "。"), Some("task"));
+    assert_eq!(scope("查看", " 的仓库"), Some("tool"));
     assert_eq!(scope("会议", ""), Some("plan"));
     assert_eq!(scope("密码是处理", ""), None);
     assert!(!valid("同意", "统一"));
+    assert!(valid("Pythn", "Python"));
+    assert!(valid("ktHub", "GitHub"));
+    assert!(!valid("wold", "world"));
+    assert!(!valid("user", "Uber"));
     if std::path::Path::new("/usr/share/ibus-table/data/pinyin_table.txt.bz2").exists() {
         assert!(compatible("时间", "事件"));
+        assert!(compatible("青岩", "轻言"));
         assert!(!compatible("开门", "关门"));
     }
+}
+
+#[test]
+fn competing_corrections() {
+    let mut t = Table::default();
+    let vote = |new: &str| Change {
+        old: "时间".into(),
+        new: new.into(),
+        kind: "task",
+        undo: false,
+        known: false,
+    };
+    t.merge(vote("事件"));
+    t.merge(vote("事件"));
+    t.merge(vote("实践"));
+    assert_eq!(t.rows[0].1, "事件");
+    assert_eq!(t.rows[0].3, 2);
+    t.merge(vote("实践"));
+    assert!(t.rows.is_empty());
+    t.merge(vote("实践"));
+    assert_eq!(t.rows[0].1, "实践");
 }

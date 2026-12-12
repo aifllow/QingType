@@ -22,12 +22,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
             libibus-1.0-5 ibus ibus-table libpinyin15 libpinyin-data libopencc1.1 libopencc-data \
-            pipewire-bin wamerican dbus-daemon wget ca-certificates tar bzip2 perl desktop-file-utils
+            pipewire-bin wamerican dbus-daemon wget ca-certificates tar bzip2 perl desktop-file-utils jq
       - name: 检查格式和桌面入口
         run: |
           cargo fmt --all -- --check
           desktop-file-validate packaging/*.desktop
       - name: 单元和集成测试
         run: cargo test --release --locked --all-targets
-      - name: 回放按键
-        run: cargo run --release --locked --example typing
+      - name: 核对模型清单与本地实测报告
+        run: examples/quality/voice --check
+      - name: 检查词库命中率、误改率、延迟与内存
+        shell: bash
+        run: |
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          cargo run --release --locked --example typing | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

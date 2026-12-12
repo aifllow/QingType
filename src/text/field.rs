@@ -107,7 +107,7 @@ impl Field {
             let start = span.start;
             let new = span.text.trim().to_string();
             self.owner = Some(span);
-            let old = old?;
+            let old = old?.trim().to_owned();
             return (new != old && (2..=12).contains(&new.chars().count())).then(|| Correction {
                 new,
                 old,

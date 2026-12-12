@@ -1,5 +1,6 @@
 mod field;
 mod habits;
+pub mod lexicon;
 mod referents;
 mod spacing;
 pub(crate) mod terms;
@@ -57,7 +58,12 @@ fn replace(s: &str, p: &Settings, left: &str, right: &str, spoken: bool) -> Stri
         value = habits::apply(s, left, right, &protected)
     }
     if spoken {
-        value = terms::resolve(value, &protected);
+        let (before, after) = if p.use_context {
+            (left, right)
+        } else {
+            ("", "")
+        };
+        value = terms::resolve(value, &protected, before, after);
     }
     if p.semantic {
         referents::resolve(&value, left, right, &protected)

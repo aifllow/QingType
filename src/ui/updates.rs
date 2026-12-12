@@ -1,5 +1,5 @@
 use super::*;
-use crate::install::{reminder, update};
+use crate::install::{lexicon, reminder, update};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -70,6 +70,55 @@ impl Updates {
     }
 }
 
+fn dictionary(popover: &gtk::Popover) -> gtk::Box {
+    let row = line(8);
+    row.append(&label("公共词库", ""));
+    let version = label("", "version-id");
+    version.set_valign(Align::Center);
+    row.append(&version);
+    let status = label("", "dim-label");
+    status.set_hexpand(true);
+    status.set_xalign(1.);
+    row.append(&status);
+    let refresh = icon_button("view-refresh-symbolic", "更新词库");
+    row.append(&refresh);
+    let show_version = move || version.set_label(&text::lexicon::current().version.to_string());
+    popover.connect_show(glib::clone!(
+        #[strong]
+        show_version,
+        move |_| show_version()
+    ));
+    let run = move |button: &gtk::Button, automatic| {
+        button.set_sensitive(false);
+        status.set_label("更新中…");
+        status.set_tooltip_text(None);
+        let button = button.clone();
+        let status = status.clone();
+        let show_version = show_version.clone();
+        glib::spawn_future_local(async move {
+            let _hold = gio::Application::default().map(|app| app.hold());
+            let result = gio::spawn_blocking(move || lexicon::sync(automatic))
+                .await
+                .unwrap_or_else(|_| Err("操作中断，请重试".into()));
+            show_version();
+            status.set_label(match result {
+                Ok(true) => "已更新",
+                Ok(false) => "已是最新",
+                Err(err) => {
+                    status.set_tooltip_text(Some(&err));
+                    "更新失败"
+                }
+            });
+            button.set_sensitive(true);
+        });
+    };
+    if lexicon::due() {
+        run(&refresh, true);
+    }
+    refresh.connect_clicked(move |b| run(b, false));
+    row
+}
+
 pub(super) fn build(ui: &Ui, compact: &adw::Breakpoint) -> gtk::MenuButton {
     let brand = line(8);
     let logo = gtk::gdk_pixbuf::PixbufLoader::with_type("svg").unwrap();
@@ -98,6 +147,7 @@ pub(super) fn build(ui: &Ui, compact: &adw::Breakpoint) -> gtk::MenuButton {
     compact.add_setter(&wordmark, "visible", Some(&false.to_value()));
 
     let body = column(12);
+    let popover = gtk::Popover::builder().child(&body).build();
     body.add_css_class("release-card");
     let title = line(12);
     let product = label("轻言 · QingType", "title-4");
@@ -111,13 +161,14 @@ pub(super) fn build(ui: &Ui, compact: &adw::Breakpoint) -> gtk::MenuButton {
     let button = button("检查更新", "suggested-action");
     button.add_css_class("pill");
     body.append(&button);
+    body.append(&dictionary(&popover));
 
     let auto = gtk::Switch::builder()
         .valign(Align::Center)
-        .tooltip_text("自动检查更新")
+        .tooltip_text("自动检查轻言版本并更新公共词库")
         .build();
     let schedule = line(8);
-    let caption = label("每天检查更新", "");
+    let caption = label("每天检查新版并更新词库", "");
     caption.set_hexpand(true);
     schedule.append(&caption);
     schedule.append(&auto);
@@ -159,7 +210,6 @@ pub(super) fn build(ui: &Ui, compact: &adw::Breakpoint) -> gtk::MenuButton {
         links.append(&link);
     }
     body.append(&links);
-    let popover = gtk::Popover::builder().child(&body).build();
     let menu = gtk::MenuButton::builder()
         .child(&brand)
         .popover(&popover)

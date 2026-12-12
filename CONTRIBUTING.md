@@ -12,7 +12,7 @@
 
 ## 提交改动
 
-改文档可以直接发 Pull Request。改代码时，按[构建说明](docs/build.md)准备依赖，在仓库根目录检查格式并运行测试。
+给公共词库加词，请看[词库维护说明](docs/lexicon.md)。改文档可以直接发 Pull Request。改代码时，按[构建说明](docs/build.md)准备依赖，在仓库根目录检查格式并运行测试。
 
 ```sh
 cargo fmt --all -- --check

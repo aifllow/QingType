@@ -1,10 +1,14 @@
+mod quality;
+
 use qingyan::{
     config::{self, Settings},
     keyboard::{Composer, PAGE, abbreviate},
+    text, voice,
 };
+use quality::{Result, percentile, rate};
 use std::{
-    collections::BTreeMap, env, fs, hint::black_box, os::unix::fs::symlink, process::Command,
-    time::Instant,
+    collections::BTreeMap, env, fs, hint::black_box, os::unix::fs::symlink, path::Path,
+    process::Command, time::Instant,
 };
 
 fn press(c: &mut Composer, key: &str) -> Option<String> {
@@ -37,8 +41,12 @@ fn press(c: &mut Composer, key: &str) -> Option<String> {
     None
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if env::args().nth(1).as_deref() != Some("--isolated") {
+fn main() -> Result {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args == ["speech-worker"] {
+        return Ok(voice::worker()?);
+    }
+    let Some(root) = env::var_os("QINGYAN_TEST_ROOT") else {
         let tmp = tempfile::tempdir()?;
         let data = tmp.path().join("qingyan");
         fs::create_dir(&data)?;
@@ -49,16 +57,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         let status = Command::new(env::current_exe()?)
-            .arg("--isolated")
+            .args(args)
+            .env("QINGYAN_TEST_ROOT", tmp.path())
             .env("XDG_DATA_HOME", tmp.path())
             .env("XDG_CONFIG_HOME", tmp.path())
+            .env("XDG_CACHE_HOME", tmp.path())
             .status()?;
         return if status.success() {
             Ok(())
         } else {
             Err("基准测试失败".into())
         };
+    };
+    assert_eq!(config::data(), Path::new(&root).join("qingyan"));
+    quality::load_lexicon()?;
+    match args.as_slice() {
+        [] => {
+            keyboard()?;
+            quality::score(None, "sense")
+        }
+        [flag, file, model] if flag == "--audio" => quality::score(Some(Path::new(file)), model),
+        _ => Err("用法　typing [--audio 清单.tsv sense|qwen06|qwen17]".into()),
     }
+}
+
+fn keyboard() -> Result {
     let start = Instant::now();
     let mut c = Composer::new(Settings {
         learn: false,
@@ -69,6 +92,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         start.elapsed().as_secs_f64() * 1e3,
         c.semantic_ready()
     );
+    if config::runtime().join("context").exists() && !c.semantic_ready() {
+        return Err("语境模型加载失败".into());
+    }
     let token = regex::Regex::new("<[^>]+>|.")?;
     let mut groups = BTreeMap::<&str, Vec<u128>>::new();
     let mut passed = 0;
@@ -127,7 +153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("通过 {passed}/{total}\n分组\t按键\tP50\tP95\tP99\t最长\t总计 (ms)");
     for (group, mut times) in groups {
         times.sort_unstable();
-        let p = |percent: usize| times[(times.len() * percent).div_ceil(100) - 1] as f64 / 1e6;
+        let p = |percent| percentile(&times, percent);
         println!(
             "{group}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.3}",
             times.len(),
@@ -137,22 +163,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             p(100),
             times.iter().sum::<u128>() as f64 / 1e6
         );
+        if group == "总体" {
+            assert!(p(95) <= 20. && p(99) <= 40., "按键延迟超限");
+        }
     }
+    assert!(total > 0);
     assert_eq!(passed, total);
     let phrases = include_str!("phrases.tsv");
     let mut hits = [0; PAGE];
     for row in phrases.lines() {
         let (keys, target) = row.split_once('\t').unwrap();
-        c.clear();
-        c.break_context();
-        for ch in keys.chars() {
-            c.edit(ch.encode_utf8(&mut [0; 4]));
-        }
-        let rank = c
-            .choices
-            .iter()
-            .take(PAGE)
-            .position(|o| o.text.replace(' ', "") == target);
+        let rank = rank(&mut c, keys, target);
         if let Some(i) = rank {
             hits[i] += 1;
         }
@@ -164,11 +185,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     }
+    let count = phrases.lines().count();
+    let top_five = hits.iter().sum();
     println!(
-        "日常与办公（忽略空格）{} 例，首选 {}，前五 {}",
-        phrases.lines().count(),
-        hits[0],
-        hits.iter().sum::<usize>()
+        "日常与办公　首选 {}　前五 {}",
+        rate(hits[0], count),
+        rate(top_five, count)
     );
+    let (first, five) = if c.semantic_ready() {
+        (76, 83)
+    } else {
+        (69, 79)
+    };
+    assert!(
+        count > 0 && hits[0] * 87 >= first * count && top_five * 87 >= five * count,
+        "短句命中率下降"
+    );
+    let lexicon = text::lexicon::current();
+    let phrases = lexicon.phrases();
+    for (keys, target) in phrases {
+        assert_eq!(
+            rank(&mut c, keys, target),
+            Some(0),
+            "{keys} 首选应为 {target}"
+        );
+    }
+    println!("公共词库　首选命中 {} 条", phrases.len());
     Ok(())
+}
+
+fn rank(c: &mut Composer, keys: &str, target: &str) -> Option<usize> {
+    c.clear();
+    c.break_context();
+    for ch in keys.chars() {
+        c.edit(ch.encode_utf8(&mut [0; 4]));
+    }
+    c.choices
+        .iter()
+        .take(PAGE)
+        .position(|o| o.text.replace(' ', "") == target)
 }

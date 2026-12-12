@@ -30,10 +30,6 @@ pub const MAX_KEYS: usize = 1024;
 const WINDOW: usize = PAGE * 4;
 const RECENT: Duration = Duration::from_secs(12);
 
-pub fn canonical(s: &str) -> bool {
-    text::terms::known(s) == Some(s)
-}
-
 fn han(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| matches!(c, '㐀'..='鿿'))
 }
@@ -482,6 +478,15 @@ impl Composer {
             .map(|s| Choice::new(s, active))
             .collect();
         self.personalized = !items.is_empty() && !self.custom(&lower);
+        if raw == lower && !self.literal_context && self.fixed.is_none() {
+            let lexicon = text::lexicon::current();
+            if let Some(phrase) = lexicon
+                .phrase(&self.learn_hint)
+                .or_else(|| lexicon.phrase(&raw))
+            {
+                items.push(Choice::new(phrase.into(), active));
+            }
+        }
         if mixed && let Some(s) = self.suggest_mixed(&raw, &lower, best) {
             items.push(Choice::new(s, active));
         }
@@ -542,7 +547,7 @@ impl Composer {
                 items.extend(second.choices.into_iter().take(1));
             }
             if mixed {
-                if let Some(s) = text::terms::known(&lower) {
+                if let Some(s) = text::lexicon::current().canonical(&lower) {
                     items.push(Choice::new(s.into(), active));
                 }
                 if mixed::english(&lower) {

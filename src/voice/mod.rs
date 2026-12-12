@@ -388,7 +388,9 @@ impl Session {
                 self.draft = None;
                 self.provisional = false;
                 let forced = part.forced;
-                if self.prefs.style == "smart" {
+                if self.prefs.style == "smart"
+                    && !text::terms::protected_edge(&part.prepared, &self.before, &self.after)
+                {
                     part.prepare(&self.prefs);
                 }
                 self.parts.push(part);
@@ -428,6 +430,7 @@ impl Session {
         text::with_reserved(&self.prefs, |reserved| {
             for (id, second) in edits {
                 if let Some(part) = self.parts.get_mut(id)
+                    && !text::terms::protected_edge(&part.prepared, &self.before, &self.after)
                     && let Some(edited) =
                         evidence::choose(&part.prepared, &part.live, &second, reserved)
                 {

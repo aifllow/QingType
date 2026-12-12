@@ -1,3 +1,4 @@
+pub mod lexicon;
 mod models;
 mod registry;
 pub mod reminder;

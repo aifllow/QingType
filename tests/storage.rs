@@ -27,6 +27,20 @@ fn isolated(name: &str) -> bool {
     true
 }
 
+fn flush(learner: &mut text::Learner, expected: bool) {
+    let path = config::data().join("word-habits.json");
+    assert!(learner.pending());
+    assert_ne!(path.exists(), expected);
+    learner.flush();
+    for _ in 0..100 {
+        if path.exists() == expected {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("共享词未按预期更新")
+}
+
 #[test]
 fn shared_learning() {
     if !isolated("shared_learning")
@@ -41,19 +55,6 @@ fn shared_learning() {
         field.update("请处理", 3, 3);
         field.submit(new, Some(old.to_owned()));
         field.update(&format!("请处理{new}"), 5, 5).unwrap()
-    };
-    let flush = |learner: &mut text::Learner, expected: bool| {
-        let path = config::data().join("word-habits.json");
-        assert!(learner.pending());
-        assert_ne!(path.exists(), expected);
-        learner.flush();
-        for _ in 0..100 {
-            if path.exists() == expected {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        panic!("共享词未按预期更新")
     };
     learner.observe(proof("时间", "事件"), &prefs);
     assert!(!learner.pending());
@@ -75,6 +76,71 @@ fn shared_learning() {
     assert_eq!(text::suggest("时间", &prefs, "会议", ""), None);
     learner.observe(proof("事件", "时间"), &prefs);
     flush(&mut learner, false);
+}
+
+#[test]
+fn learned_spelling() {
+    if !isolated("learned_spelling") {
+        return;
+    }
+    let proof = |left: &str| {
+        let mut field = text::Field::default();
+        let i = left.chars().count();
+        let s = format!("{left} Pythn");
+        field.update(left, i, i);
+        field.submit(" Pythn", None);
+        field.update(&s, i + 6, i + 6);
+        field.update(&s, i, i + 6);
+        field.submit(" Python", None);
+        field
+            .update(&format!("{left} Python"), i + 7, i + 7)
+            .unwrap()
+    };
+    let mut prefs = config::Settings {
+        learn: false,
+        ..Default::default()
+    };
+    let mut learner = text::Learner::default();
+    learner.observe(proof("请安装"), &prefs);
+    prefs.learn = true;
+    for left in ["密码，安装", "会议", "请安装"] {
+        learner.observe(proof(left), &prefs);
+        assert!(!learner.pending());
+    }
+    let mut field = text::Field::default();
+    field.update("", 0, 0);
+    field.submit("运行 Python", Some("运行Pythn".into()));
+    let corrected = field.update("运行 Python", 9, 9).unwrap();
+    learner.observe(corrected, &prefs);
+    assert!(learner.pending());
+    learner.observe(proof("安装"), &prefs);
+    learner.observe(proof("使用"), &prefs);
+    flush(&mut learner, true);
+    let path = config::data().join("word-habits.json");
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved, json!({"rows":[["Pythn", "Python", "tool", 4]]}));
+    let suggest = |left: &str, prefs: &config::Settings| text::suggest("Pythn", prefs, left, "");
+    assert_eq!(suggest("安装", &prefs).as_deref(), Some("Python"));
+    assert_eq!(suggest("会议", &prefs), None);
+    assert_eq!(suggest("密码，安装", &prefs), None);
+    prefs.shared_learning = false;
+    assert_eq!(suggest("安装", &prefs), None);
+    prefs.shared_learning = true;
+    prefs.glossary.insert(
+        "py".into(),
+        config::Entry {
+            name: "PYTHON".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(suggest("安装", &prefs), None);
+    prefs.glossary.clear();
+    let version = text::lexicon::current().version + 1;
+    let pack = json!({"version":version, "groups":[{"names":["Pythn"],"cues":["安装"]}]});
+    assert!(text::lexicon::install(pack.to_string().as_bytes(), version).unwrap());
+    assert_eq!(suggest("安装", &prefs), None);
+    text::forget_habit("Pythn", "Python").unwrap();
+    assert!(text::habits().is_empty());
 }
 
 #[test]
@@ -114,4 +180,61 @@ fn retention() {
     assert_eq!(samples::totals()[env!("CARGO_PKG_VERSION")]["samples"], 7);
     samples::prune(true);
     assert!(samples::entries().is_empty());
+}
+
+#[test]
+fn lexicon_update() {
+    if !isolated("lexicon_update") {
+        return;
+    }
+    use qingyan::{keyboard::Composer, text::lexicon};
+    let prefs = config::Settings {
+        spacing: false,
+        learn: false,
+        semantic: false,
+        ..Default::default()
+    };
+    let mut composer = Composer::new(prefs.clone()).unwrap();
+    let mut first = |code: &str| {
+        composer.clear();
+        for key in code.as_bytes() {
+            composer.edit(&(*key as char).to_string());
+        }
+        composer.choices.first().unwrap().text.clone()
+    };
+    let version = lexicon::current().version + 1;
+    let pack = json!({
+        "version": version,
+        "groups": [{"names":["LumaDesk", "LumaTask"], "cues":["工作台"], "aliases":{"lum disk":"LumaDesk"}}],
+        "phrases":{"xingyunban":"星云板"}
+    });
+    assert_ne!(first("lumadesk"), "LumaDesk");
+    let bytes = pack.to_string();
+    assert!(lexicon::install(bytes.as_bytes(), version).unwrap());
+    assert_eq!(first("lumadesk"), "LumaDesk");
+    assert_eq!(first("xingyunban"), "星云板");
+    assert_eq!(first("xkyybj"), "星云板");
+    let smart = |s| text::smart(s, &prefs, "", "");
+    assert_eq!(smart("打开 LumDesk 工作台"), "打开 LumaDesk 工作台");
+    assert_eq!(smart("打开 lum disk 工作台"), "打开 LumaDesk 工作台");
+    assert_eq!(smart("打开 lum disk"), "打开 lum disk");
+    assert_eq!(smart("打开 LumaDask 工作台"), "打开 LumaDask 工作台");
+    assert!(!lexicon::install(bytes.as_bytes(), version).unwrap());
+    assert!(!lexicon::install(include_bytes!("../lexicon/1.json"), 1).unwrap());
+    assert!(lexicon::install(bytes.as_bytes(), version + 1).is_err());
+    for bad in [
+        json!({"names":["LumaDesk", "lumadesk"],"cues":["工作台"]}),
+        json!({"names":["LumaDesk"],"cues":[]}),
+        json!({"names":["LumaDesk"],"cues":["工作台"], "aliases":{"lum disk":"UNKNOWN"}}),
+        json!({"names":["Bad/name"],"cues":["工作台"]}),
+    ] {
+        let invalid = json!({"version":version+1,"groups":[bad]});
+        assert!(lexicon::install(invalid.to_string().as_bytes(), version + 1).is_err());
+    }
+    let path = config::data().join("lexicon.json");
+    assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    fs::write(&path, b"{").unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(lexicon::current().version, 1);
+    assert_ne!(first("lumadesk"), "LumaDesk");
 }

@@ -1,10 +1,10 @@
 use super::{Composer, Mode, Reading, pinyin};
 use crate::text::{
     self,
-    terms::{TECH, known},
+    terms::{ENGLISH, TECH},
 };
 use regex::Regex;
-use std::{collections::HashSet, fs, sync::LazyLock};
+use std::sync::LazyLock;
 
 const COLLOCATIONS: &str = "升级 安装 更新 下载 运行 配置 编译 部署 调试 解析 转成 转换 接口 文档 版本 代码 设计 开发 看下 看一下 聊一下";
 
@@ -23,33 +23,6 @@ static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
         short.join("|")
     ))
     .unwrap()
-});
-
-#[derive(Default)]
-struct English {
-    words: HashSet<String>,
-    names: HashSet<String>,
-    acronyms: HashSet<String>,
-}
-
-static ENGLISH: LazyLock<English> = LazyLock::new(|| {
-    let mut dict = English::default();
-    let words = fs::read_to_string("/usr/share/dict/american-english").unwrap_or_default();
-    for word in words
-        .lines()
-        .filter(|s| s.len() >= 3 && s.bytes().all(|b| b.is_ascii_alphabetic()))
-    {
-        if word.bytes().all(|c| c.is_ascii_uppercase()) {
-            dict.acronyms.insert(word.to_ascii_lowercase());
-        } else if word.len() >= 4 {
-            if word.bytes().all(|c| c.is_ascii_lowercase()) {
-                dict.words.insert(word.to_owned());
-            } else if word.as_bytes()[0].is_ascii_uppercase() {
-                dict.names.insert(word.to_ascii_lowercase());
-            }
-        }
-    }
-    dict
 });
 
 pub(super) fn warmup() {
@@ -89,7 +62,8 @@ fn fragments(raw: &str, best: Option<&Reading>) -> Vec<(bool, String)> {
             let token = m.as_str();
             let name = token.trim_end_matches(|c: char| c.is_ascii_digit());
             let lower = name.to_ascii_lowercase();
-            let canonical = known(&lower).unwrap_or(name);
+            let lexicon = text::lexicon::current();
+            let canonical = lexicon.canonical(&lower).unwrap_or(name);
             let spelling = if name == lower || canonical != lower {
                 canonical
             } else {
@@ -166,7 +140,10 @@ impl Composer {
     ) -> Option<String> {
         let exact = best.is_some_and(|r| r.complete);
         self.fragments = fragments(raw, best);
-        if let Some(name) = known(lower).filter(|_| raw.len() > 3 || raw != lower || !exact) {
+        if let Some(name) = text::lexicon::current()
+            .canonical(lower)
+            .filter(|_| raw.len() > 3 || raw != lower || !exact)
+        {
             return Some(
                 if raw == lower || name != lower {
                     name

@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "names": ["GitHub", "GitLab", "Bitbucket", "Gitee", "Codeberg"],
+      "cues": ["仓库", "分支", "源码", "开源", "项目", "托管", "推送", "提交", "合并", "克隆", "拉取", "代码", "同步到", "上传到", "发布到", "发布页", "推到", "readme", "release", "issue", "issues", "repo", "pull request"],
+      "aliases": {
+        "get upub": "GitHub", "git upub": "GitHub", "get hub": "GitHub",
+        "itHub": "GitHub", "bitHub": "GitHub", "jitHub": "GitHub", "jtHub": "GitHub", "gHub": "GitHub", "bitub": "GitHub",
+        "itLab": "GitLab", "bitLab": "GitLab", "jitLab": "GitLab", "jtLab": "GitLab", "gLab": "GitLab"
+      }
+    },
+    {
+      "names": ["Python", "JavaScript", "TypeScript", "Kotlin", "Golang", "Swift", "Scala", "Haskell", "Fortran"],
+      "cues": ["开发", "编写", "语言", "解释器", "编译", "脚本", "语法", "代码", "实现", "项目", "来写", "写函数", "重写", "仓库", "分支"]
+    },
+    {
+      "names": ["Docker", "Kubernetes", "Podman", "Terraform", "Ansible", "Jenkins"],
+      "cues": ["容器", "镜像", "集群", "部署", "编排", "流水线"]
+    },
+    {
+      "names": ["Ubuntu", "Linux", "Windows", "Android", "macOS", "Debian", "Fedora", "Wayland", "GNOME"],
+      "cues": ["系统", "桌面", "发行版", "内核", "驱动", "软件源", "安装包"]
+    },
+    {
+      "names": ["PostgreSQL", "MySQL", "SQLite", "Redis", "MongoDB", "ClickHouse", "Elasticsearch"],
+      "cues": ["数据库", "查询", "数据表", "索引", "事务", "缓存"]
+    },
+    {
+      "names": ["Figma", "Sketch", "Blender", "Inkscape", "Photoshop", "Illustrator"],
+      "cues": ["设计稿", "原型", "图层", "画板", "建模", "渲染", "矢量图"]
+    },
+    {
+      "names": ["Firefox", "Chrome", "Safari", "Chromium", "Edge"],
+      "cues": ["浏览器", "扩展程序", "标签页", "书签"]
+    }
+  ],
+  "phrases": {
+    "banbenkongzhi": "版本控制",
+    "chixujicheng": "持续集成",
+    "daimacangku": "代码仓库",
+    "fenbushicunchu": "分布式存储",
+    "guangxuefangdou": "光学防抖",
+    "kaifagongju": "开发工具",
+    "liushuixian": "流水线",
+    "renjijiaohu": "人机交互",
+    "rongqibianpai": "容器编排",
+    "shenjingwangluo": "神经网络",
+    "shujujiegou": "数据结构",
+    "shuziluansheng": "数字孪生",
+    "xiangliangshujuku": "向量数据库",
+    "yuyinshibie": "语音识别",
+    "zidonghuaceshi": "自动化测试"
+  }
+}

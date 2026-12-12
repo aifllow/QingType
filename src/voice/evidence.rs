@@ -1,7 +1,7 @@
 use super::{RATE, Segment, decode::decode, guard, punctuation};
 use crate::text::{
-    head, rx as re, tail,
-    terms::{TECH, custom, english, known, literal, near},
+    head, lexicon, rx as re, tail,
+    terms::{self, custom, english, known, literal, near},
 };
 use sherpa_onnx::OfflineRecognizer;
 use similar::{Algorithm, DiffTag, capture_diff_slices, get_diff_ratio};
@@ -85,16 +85,25 @@ fn skeleton(s: &str) -> String {
         .collect()
 }
 
-fn restored(a: &str, b: &str) -> Option<&'static str> {
-    let name = known(b)?;
+fn restored<'a>(words: &'a lexicon::Lexicon, a: &str, b: &str) -> Option<&'a str> {
+    let name = words.canonical(b)?;
     let clipped = a.len() >= 3
         && a.len() < b.len()
         && b.len() - a.len() <= 2
         && (b.starts_with(a) || b.ends_with(a));
-    (clipped || name.starts_with(char::is_uppercase) && near(a, name)).then_some(name)
+    (clipped
+        || words.alias(a) == Some(name)
+        || name.starts_with(char::is_uppercase) && near(a, name))
+    .then_some(name)
 }
 
-fn corroborate(text: &str, m: regex::Match<'_>, b: &str, local: &str) -> Option<&'static str> {
+fn corroborate<'a>(
+    lexicon: &'a lexicon::Lexicon,
+    text: &str,
+    m: regex::Match<'_>,
+    b: &str,
+    local: &str,
+) -> Option<&'a str> {
     let left = skeleton(&text[..m.start()]);
     let right = skeleton(&text[m.end()..]);
     let (l, r) = (tail(&left, 2), head(&right, 2));
@@ -121,7 +130,7 @@ fn corroborate(text: &str, m: regex::Match<'_>, b: &str, local: &str) -> Option<
         s.len() == target.len() + 1
             && (1..s.len() - 1).any(|i| s[..i] == target[..i] && s[i + 1..] == target[i..])
     };
-    let mut options = TECH.split_whitespace().filter(|term| {
+    let mut options = lexicon.vocabulary().filter(|term| {
         let term = term.to_ascii_lowercase();
         if a == b {
             c == term
@@ -146,20 +155,12 @@ fn corroborate(text: &str, m: regex::Match<'_>, b: &str, local: &str) -> Option<
 }
 
 fn vocabulary(text: &str, other: &str, local: &str, reserved: &[&str]) -> String {
-    let mut text = text.to_owned();
-    if let (Some(a), Some(b)) = (
-        re!(r"(?i)g[ei]t *(hub|upub)").find(&text),
-        re!(r"(?i)gitt? *hub").find(other),
-    ) && re!(r"^\s*(上(的)?|的)?(项目|仓库|代码|分支|主页|开源|链接|账号|地址)")
-        .is_match(&text[a.end()..])
-        && !custom(a.as_str(), reserved)
-        && !literal(&text, a)
-        && !literal(other, b)
-        && text[..a.start()] == other[..b.start()]
-        && text[a.end()..] == other[b.end()..]
-    {
-        text.replace_range(a.range(), "GitHub");
-    }
+    let lexicon = lexicon::current();
+    let text = if !other.is_empty() && text.contains(' ') && skeleton(text) != skeleton(other) {
+        terms::resolve(text.to_owned(), reserved, "", "")
+    } else {
+        text.to_owned()
+    };
     let mut words = english().find_iter(other);
     let aligned = !other.is_empty() && skeleton(&text) == skeleton(other);
     let result = english().replace_all(&text, |cap: &regex::Captures| {
@@ -172,13 +173,16 @@ fn vocabulary(text: &str, other: &str, local: &str, reserved: &[&str]) -> String
         if let Some(name) = known(word) {
             return name.to_owned();
         }
+        if lexicon.canonical(word).is_some() || terms::established(&word.to_ascii_lowercase()) {
+            return word.to_owned();
+        }
         if aligned
             && let Some(n) = next
             && !literal(other, n)
         {
             let b = n.as_str().to_ascii_lowercase();
-            if let Some(name) = restored(&word.to_ascii_lowercase(), &b)
-                .or_else(|| corroborate(&text, m, &b, local))
+            if let Some(name) = restored(&lexicon, &word.to_ascii_lowercase(), &b)
+                .or_else(|| corroborate(&lexicon, &text, m, &b, local))
             {
                 return name.to_owned();
             }
@@ -238,6 +242,7 @@ pub(super) fn correct(model: &OfflineRecognizer, samples: &[f32]) -> Option<Segm
                     if literal(&raw, a)
                         || known(a.as_str()).is_some()
                         || restored(
+                            &lexicon::current(),
                             &a.as_str().to_ascii_lowercase(),
                             &b.as_str().to_ascii_lowercase(),
                         )
@@ -356,7 +361,7 @@ pub(super) fn choose(fast: &str, live: &str, second: &str, reserved: &[&str]) ->
     if second.contains('\n') || fancy!(r"(.{2,12})\1{3,}").is_match(&second).unwrap_or(true) {
         return None;
     }
-    let second = vocabulary(&second, "", "", reserved);
+    let second = terms::resolve(vocabulary(&second, "", "", reserved), reserved, "", "");
     let supported = vocabulary(fast, &second, live, reserved);
     if !guard::protected(&supported, &second) {
         return None;
@@ -449,6 +454,12 @@ mod tests {
 
     #[test]
     fn names_before_guard() {
+        let prose = "Please sketch an edge.";
+        assert_eq!(vocabulary(prose, prose, ""), prose);
+        assert_eq!(
+            vocabulary("打开MongDB。", "打开MongoDB。", ""),
+            "打开MongoDB。"
+        );
         let a = "请别推送到ktHub的分支，版本是2.1。";
         let b = "请别推送到github的分支，版本是2.1。";
         assert_eq!(choose(a, "", b).unwrap(), b.replace("github", "GitHub"));

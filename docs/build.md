@@ -13,8 +13,8 @@ packaging/build-deb
 
 ```sh
 cd dist
-sha256sum -c qingtype_1.3.1_amd64.deb.sha256
-sudo apt install ./qingtype_1.3.1_amd64.deb
+sha256sum -c qingtype_1.4.0_amd64.deb.sha256
+sudo apt install ./qingtype_1.4.0_amd64.deb
 qingtype welcome
 ```
 

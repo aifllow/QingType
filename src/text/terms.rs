@@ -1,5 +1,40 @@
 use super::{head, rx, tail};
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    sync::LazyLock,
+};
+
+#[derive(Default)]
+pub(crate) struct English {
+    pub words: HashSet<String>,
+    pub names: HashSet<String>,
+    pub acronyms: HashSet<String>,
+}
+
+pub(crate) static ENGLISH: LazyLock<English> = LazyLock::new(|| {
+    let mut dict = English::default();
+    let words = fs::read_to_string("/usr/share/dict/american-english").unwrap_or_default();
+    for word in words
+        .lines()
+        .filter(|s| s.len() >= 3 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        if word.bytes().all(|c| c.is_ascii_uppercase()) {
+            dict.acronyms.insert(word.to_ascii_lowercase());
+        } else if word.len() >= 4 {
+            if word.bytes().all(|c| c.is_ascii_lowercase()) {
+                dict.words.insert(word.to_owned());
+            } else if word.as_bytes()[0].is_ascii_uppercase() {
+                dict.names.insert(word.to_ascii_lowercase());
+            }
+        }
+    }
+    dict
+});
+
+pub(crate) fn established(lower: &str) -> bool {
+    ENGLISH.words.contains(lower) || ENGLISH.names.contains(lower)
+}
 
 pub const TECH: &str =
     "OK Ubuntu libpinyin Linux Windows macOS Android iOS iPhone iPad MacBook Apple
@@ -35,15 +70,36 @@ pub(crate) fn english() -> &'static regex::Regex {
 pub(crate) fn custom(word: &str, reserved: &[&str]) -> bool {
     reserved.iter().any(|name| {
         name.eq_ignore_ascii_case(word)
-            || name
-                .split_whitespace()
-                .any(|part| part.eq_ignore_ascii_case(word))
+            || english()
+                .find_iter(name)
+                .any(|part| part.as_str().eq_ignore_ascii_case(word))
     })
 }
 
 pub(crate) fn literal(text: &str, m: regex::Match<'_>) -> bool {
     let left = &text[..m.start()];
     let right = head(&text[m.end()..], 20);
+    literal_parts(left, right)
+}
+
+pub(crate) fn protected_edge(text: &str, before: &str, after: &str) -> bool {
+    if before.is_empty() && after.is_empty() {
+        return false;
+    }
+    let Some(first) = english().find(text) else {
+        return false;
+    };
+    let last = english().find_iter(text).last().unwrap();
+    (!before.is_empty()
+        && literal_parts(
+            &format!("{}{}", tail(before, 48), &text[..first.start()]),
+            "",
+        ))
+        || (!after.is_empty()
+            && literal_parts("", &format!("{}{}", &text[last.end()..], head(after, 20))))
+}
+
+fn literal_parts(left: &str, right: &str) -> bool {
     let quoted = left.matches('`').count() % 2 == 1
         || left.rsplit('\n').next().unwrap().matches('"').count() % 2 == 1
         || left
@@ -53,24 +109,48 @@ pub(crate) fn literal(text: &str, m: regex::Match<'_>) -> bool {
         || rx!(r#"^([/\\@=(\x60”」』’"']|\.[A-Za-z0-9_])|^ *(?:这个词?|被)?(?:识别|拼错|听错|写错|名字|变量)"#).is_match(right)
 }
 
+fn sound(word: &str) -> Vec<u8> {
+    let mut key = Vec::new();
+    for (i, c) in word.bytes().enumerate() {
+        let consonant = match c {
+            b'a' | b'e' | b'i' | b'o' | b'u' | b'y' if i > 0 => continue,
+            b'g' | b'k' | b'q' => b'c',
+            b'p' => b'b',
+            b't' => b'd',
+            b'v' => b'f',
+            b'z' => b's',
+            c => c,
+        };
+        if key.last() != Some(&consonant) {
+            key.push(consonant);
+        }
+    }
+    key
+}
+
 pub(crate) fn near(word: &str, name: &str) -> bool {
+    similarity(word, name) > 0
+}
+
+pub(super) fn similarity(word: &str, name: &str) -> u8 {
     if word.len() < 4
         || name.len() < 5
         || word.len().abs_diff(name.len()) > 2
         || !word.bytes().all(|c| c.is_ascii_alphabetic())
         || !name.bytes().all(|c| c.is_ascii_alphabetic())
     {
-        return false;
+        return 0;
     }
     let a = word.to_ascii_lowercase();
     let b = name.to_ascii_lowercase();
-    if let Some(suffix) = b.strip_prefix("git")
-        && !suffix.is_empty()
-        && let Some(prefix) = a.strip_suffix(suffix)
-        && matches!(prefix, "it" | "kt" | "jt" | "kit" | "jit" | "bit" | "g")
-    {
-        return true;
-    }
+    let sounds_alike = a[a.len() - 2..] == b[b.len() - 2..] && {
+        let key = sound(&a);
+        key.len() >= 3 && key == sound(&b)
+    };
+    2 * u8::from(one_edit(&a, &b)) + u8::from(sounds_alike)
+}
+
+fn one_edit(a: &str, b: &str) -> bool {
     if a.len().abs_diff(b.len()) > 1 {
         return false;
     }
@@ -95,85 +175,82 @@ pub(crate) fn near(word: &str, name: &str) -> bool {
     }
 }
 
-fn candidates(left: &str, right: &str) -> &'static [&'static str] {
-    let l = tail(left.trim_end(), 16);
-    let r = head(right.trim_start(), 16);
-    if rx!(r"((推送|提交|同步|托管|上传|合并|推|发布)(代码|项目|仓库)?(到|至|在|上)|从仓库拉取)$").is_match(l)
-        || rx!(r"^(上面?|里|中)?(的|查看|管理|克隆|拉取|下载|提交|发布|创建)? *(代码库|仓库|分支|拉取请求|提交记录|开源项目|项目主页|发布页|代码|源码|项目|开源|(?i:release|pull request|issues?|repo)\b)").is_match(r)
-    {
-        &["GitHub", "GitLab", "Python", "JavaScript", "TypeScript"]
-    } else if rx!(r"^的?(编程语言|解释器|编译器|脚本|语法|代码包)").is_match(r)
-        || l.ends_with('用') && rx!(r"^来?(开发|编写|实现|重写|写)").is_match(r) {
-        &["Python", "JavaScript", "TypeScript", "Kotlin", "Golang", "Swift"]
-    } else if rx!(r"^的?(容器|镜像|集群|部署|编排)").is_match(r) {
-        &["Docker", "Kubernetes"]
-    } else if rx!(r"^的?(操作系统|系统|桌面|发行版|内核)").is_match(r) {
-        &["Ubuntu", "Linux", "Windows", "Android", "macOS"]
-    } else if rx!(r"^的?(数据库|查询|数据表)").is_match(r) {
-        &["PostgreSQL", "MySQL", "SQLite", "Redis"]
-    } else {
-        &[]
-    }
-}
-
-fn inferred(word: &str, left: &str, right: &str) -> Option<&'static str> {
-    let mut options = candidates(left, right)
-        .iter()
-        .copied()
-        .filter(|name| word.eq_ignore_ascii_case(name) || near(word, name));
-    let only = options.next()?;
-    options.next().is_none().then_some(only)
-}
-
-pub(super) fn resolve(text: String, protected: &[&str]) -> String {
+pub(crate) fn resolve(text: String, protected: &[&str], before: &str, after: &str) -> String {
+    let lexicon = super::lexicon::current();
     let reserved = |word: &str| custom(word, protected);
-    let mut tokens = english().find_iter(&text).peekable();
+    let before = tail(before, 48);
+    let start = before.len();
+    let finish = start + text.len();
+    let full = format!("{before}{text}{}", head(after, 48));
+    let mut tokens = english()
+        .find_iter(&full)
+        .filter(|m| m.start() >= start && m.end() <= finish)
+        .peekable();
     let mut out = String::new();
-    let mut end = 0;
+    let mut end = start;
     while let Some(m) = tokens.next() {
         let word = m.as_str();
-        if literal(&text, m) || reserved(word) || !word.bytes().all(|c| c.is_ascii_alphabetic()) {
+        if literal(&full, m)
+            || reserved(word)
+            || word.len() > 32
+            || !word.bytes().all(|c| c.is_ascii_alphabetic())
+        {
             continue;
         }
-        let left = &text[..m.start()];
-        let right = &text[m.end()..];
+        let infer = |lower: &str, stop: usize| {
+            let boundary = [
+                '。', '！', '？', '，', '；', '、', '\n', ',', '!', '?', ';', '.',
+            ];
+            let left = &full[..m.start()];
+            let right = &full[stop..];
+            let l = tail(left, 16)
+                .rsplit(boundary)
+                .next()
+                .unwrap()
+                .to_ascii_lowercase();
+            let r = head(right, 16)
+                .split(boundary)
+                .next()
+                .unwrap()
+                .to_ascii_lowercase();
+            lexicon.infer(lower, &l, &r)
+        };
         let pair = tokens.peek().and_then(|&n| {
-            if !text[m.end()..n.start()].chars().all(|c| c == ' ')
-                || literal(&text, n)
+            if !full[m.end()..n.start()].chars().all(|c| c == ' ')
+                || n.len() + word.len() > 32
+                || literal(&full, n)
                 || reserved(n.as_str())
-                || reserved(&text[m.start()..n.end()])
+                || reserved(&full[m.start()..n.end()])
             {
                 return None;
             }
-            let joined = format!("{word}{}", n.as_str());
-            let name = inferred(&joined, left, &text[n.end()..])?;
-            name.char_indices()
-                .skip(2)
-                .any(|(i, ch)| {
+            let joined = format!("{word}{}", n.as_str()).to_ascii_lowercase();
+            let name = infer(&joined, n.end())?;
+            let split = lexicon.alias(&joined).is_some()
+                || name.char_indices().skip(2).any(|(i, ch)| {
                     ch.is_ascii_uppercase()
                         && (name[i..].eq_ignore_ascii_case(n.as_str())
                             || name[..i].eq_ignore_ascii_case(word))
-                })
-                .then_some((name, n.end()))
+                });
+            split.then_some((name, n.end()))
         });
         let (name, stop) = if let Some(pair) = pair {
             tokens.next();
             pair
-        } else if let Some(name) = inferred(word, left, right)
+        } else if let Some(name) = infer(&word.to_ascii_lowercase(), m.end())
             && name != word
-            && known(word).is_none_or(|w| w == name)
         {
             (name, m.end())
         } else {
             continue;
         };
-        out.push_str(&text[end..m.start()]);
+        out.push_str(&full[end..m.start()]);
         out.push_str(name);
         end = stop;
     }
-    if end == 0 {
+    if end == start {
         return text;
     }
-    out.push_str(&text[end..]);
+    out.push_str(&full[end..finish]);
     out
 }

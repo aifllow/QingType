@@ -1,4 +1,4 @@
-use super::update;
+use super::{lexicon, update};
 use crate::config::{self, Settings};
 use std::{
     env, fs,
@@ -8,22 +8,29 @@ use std::{
 };
 
 const DAY: Duration = Duration::from_secs(86400);
+const RELEASE: &str = "release.json";
 
-fn path() -> PathBuf {
-    config::xdg("XDG_CACHE_HOME", ".cache").join("qingyan/release.json")
+pub(super) fn cache(file: &str) -> PathBuf {
+    config::xdg("XDG_CACHE_HOME", ".cache")
+        .join("qingyan")
+        .join(file)
 }
 
 pub fn latest() -> Option<String> {
-    config::read::<Option<String>>(&path())
+    config::read::<Option<String>>(&cache(RELEASE))
         .ok()
         .flatten()
         .filter(|v| update::newer(v))
 }
 
 pub fn due() -> bool {
+    stale(RELEASE)
+}
+
+pub(super) fn stale(file: &str) -> bool {
     update::installed()
         && Settings::load().check_updates
-        && fs::metadata(path())
+        && fs::metadata(cache(file))
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| SystemTime::now().duration_since(t).ok())
@@ -31,7 +38,7 @@ pub fn due() -> bool {
 }
 
 pub(super) fn remember(next: Option<&str>) {
-    let _ = config::write(&path(), &next);
+    let _ = config::write(&cache(RELEASE), &next);
 }
 
 pub fn check() -> Result<Option<String>, String> {
@@ -41,6 +48,9 @@ pub fn check() -> Result<Option<String>, String> {
 }
 
 fn remind() {
+    if lexicon::due() {
+        gio::spawn_blocking(|| lexicon::sync(true));
+    }
     if !due() {
         return;
     }

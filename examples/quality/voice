@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+report=examples/quality/voice.json
+digest=$(sha256sum assets/models.json examples/quality/voice | sha256sum | cut -c1-64)
+
+verify() {
+    jq -e --arg digest "$digest" '
+        .digest == $digest and .samples == 6 and .false_edits == 0
+        and (.raw_errors | IN(0, 1, 2, 3)) and (.final_errors | IN(0, 1, 2))
+        and .final_errors <= .raw_errors
+        and .p95_ms > 0 and .p95_ms <= 15000
+        and .max_process_mib > 0 and .max_process_mib <= 1536
+    ' "$1" >/dev/null || { echo '请用当前模型重新评测并检查结果' >&2; exit 1; }
+}
+
+if [[ ${1:-} == --check ]]; then
+    verify "$report"
+    echo '已核对合成样音报告，本次未运行模型'
+    exit
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+runtime=$tmp/qingyan/runtime
+mkdir -p "$runtime"
+source_dir=${XDG_DATA_HOME:-$HOME/.local/share}/qingyan/runtime
+ln -s "$source_dir"/{stream,tokens.txt,model.int8.onnx} "$runtime/"
+jq -r '(.stream + .sense) | to_entries[] | "\(.value[1])  \(.key)"' assets/models.json \
+    | (cd "$runtime" && sha256sum --check --strict --status -)
+
+i=0
+for text in 欢迎使用。 你好吗？ 明天几点见面？ 你能帮我吗？ 我们今天下午开会。 我们明天再聊。; do
+    ((++i))
+    espeak-ng -v cmn -s 150 --stdout "$text" \
+        | ffmpeg -nostdin -v error -i - -ar 16000 -ac 1 "$tmp/$i.wav"
+    printf '%d.wav\t%s\n' "$i" "$text" >> "$tmp/check.tsv"
+done
+
+XDG_DATA_HOME=$tmp QINGTYPE_VOICE_REPORT=$tmp/score.json \
+    cargo run --release --locked --example typing -- --audio "$tmp/check.tsv" sense
+jq --arg digest "$digest" '. + {digest: $digest}' "$tmp/score.json" > "$tmp/report.json"
+verify "$tmp/report.json"
+if [[ ${1:-} == --record ]]; then
+    cp "$tmp/report.json" "$report"
+fi

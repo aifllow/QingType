@@ -104,7 +104,7 @@ fn wget(seconds: &str) -> Command {
     cmd
 }
 
-fn bounded(input: impl Read, limit: u64) -> Result<Vec<u8>, String> {
+pub(super) fn bounded(input: impl Read, limit: u64) -> Result<Vec<u8>, String> {
     let mut bytes = vec![];
     input
         .take(limit + 1)
@@ -116,7 +116,7 @@ fn bounded(input: impl Read, limit: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn fetch(url: &str, limit: u64, seconds: &str) -> Result<Vec<u8>, String> {
+pub(super) fn fetch(url: &str, limit: u64, seconds: &str) -> Result<Vec<u8>, String> {
     let mut child = wget(seconds)
         .args(["-O", "-", url])
         .stdout(Stdio::piped())
