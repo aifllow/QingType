@@ -13,6 +13,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
+    time::Duration,
 };
 
 macro_rules! fancy {
@@ -86,7 +87,10 @@ fn slot(mib: usize) -> Option<File> {
         }
     }
     let lock = File::open(runtime()).ok()?;
-    lock.try_lock().ok()?;
+    if lock.try_lock().is_err() {
+        thread::sleep(Duration::from_millis(75));
+        lock.try_lock().ok()?;
+    }
     Some(lock)
 }
 
@@ -212,13 +216,13 @@ pub fn edit(text: &str, settings: &Settings, before: &str) -> Recording {
     let preference = settings.voice_model.clone();
     Recording::run(move |control, tx| {
         let basic = repair(&raw);
-        let text = draft::refine(&basic, &previous, &preference, &control, false);
+        let (text, notice) = draft::refine(&basic, &previous, &preference, &control, false);
         if !control.cancelled() {
             let _ = tx.send(Event::Finished {
                 raw,
                 text,
                 pcm: None,
-                notice: String::new(),
+                notice: notice.into(),
             });
         }
     })
@@ -386,6 +390,7 @@ impl Session {
                 self.committed = true;
             }
             Message::Segment { part, .. } => {
+                self.draft = None;
                 self.provisional = false;
                 let forced = part.forced;
                 self.parts.push(part);
@@ -425,7 +430,7 @@ impl Session {
         }
     }
 
-    fn finish(mut self, notice: String) {
+    fn finish(mut self, mut notice: String) {
         if self.parts.is_empty() && !self.committed {
             self.send(Event::Error(if notice.is_empty() {
                 "没听清，请再说一次".into()
@@ -436,16 +441,30 @@ impl Session {
         }
         let mut text = self.stable.clone();
         let preference = self.prefs.voice_model.clone();
-        if !self.constrained
-            && self.prefs.style == "smart"
-            && draft::needed(&text, &preference, !self.before.is_empty())
+        if self.prefs.style == "smart" && draft::needed(&text, &preference, !self.before.is_empty())
         {
-            self.preview();
-            let improved = if let Some(job) = self.draft.take().filter(|job| job.matches(&text)) {
-                job.finish(&self.control)
+            let (improved, reason) = if self.constrained {
+                (text.clone(), draft::BUSY)
             } else {
-                draft::refine(&text, &self.before, &preference, &self.control, true)
+                self.preview();
+                let prepared = self
+                    .draft
+                    .take()
+                    .filter(|job| job.matches(&text))
+                    .map(|job| job.finish(&self.control));
+                match prepared {
+                    None | Some((_, draft::BUSY)) => {
+                        draft::refine(&text, &self.before, &preference, &self.control, true)
+                    }
+                    Some(result) => result,
+                }
             };
+            if !reason.is_empty() {
+                if !notice.is_empty() {
+                    notice.push_str(" · ");
+                }
+                notice.push_str(reason);
+            }
             if improved != text {
                 text = text::smart(&improved, &self.prefs, &self.before, &self.after);
             }

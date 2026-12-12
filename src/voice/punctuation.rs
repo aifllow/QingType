@@ -21,6 +21,14 @@ pub(super) fn clean(input: &str) -> String {
 }
 
 fn paired(a: &str, b: &str) -> bool {
+    if let Some(condition) = a.strip_suffix("的话")
+        && condition.chars().count() >= 2
+        && !re!(r"听|转述|[说讲写读留]|([我你他她您]们?|大家|老师|刚才|之前)$").is_match(condition)
+        && re!(r"^([我你他她]们?|咱们|大家)?(建议|希望|想|打算|可以|应该|需要|最好|请|就|会|能|再)")
+            .is_match(b)
+    {
+        return true;
+    }
     a.chars().count() > 3
         && [
             (
@@ -43,6 +51,12 @@ fn paired(a: &str, b: &str) -> bool {
 fn sequence(a: &str, b: &str) -> bool {
     re!(r"(^|请|[你我他她]们?|大家|咱们|建议|打算|可以|需要|最好|不妨)先[^生前天例后进].+").is_match(a)
         && re!(r"^(今天|明天|后天|下周|下次|等会儿|稍后|之后|然后|接下来|到时候|晚上|下午|上午)?([你我他她]们?|咱们|大家)?再[^见次说]").is_match(b)
+        || re!(r"^([我你他她]们?|咱们|大家)?(希望|建议|打算|计划)").is_match(a)
+            && re!(r"^然后(还|就)?(可以|能)\p{Han}{2}").is_match(b)
+}
+
+fn list_marker(s: &str) -> bool {
+    re!(r"^([一二三四五六七八九十]|第[一二三四五六七八九十][个点条项]?|(最后|另外|还有)(一[个点条项])?|(再|另)一[个点条项])(就)?是$").is_match(s)
 }
 
 fn question(sentence: &str) -> bool {
@@ -63,7 +77,16 @@ fn clauses(s: &str) -> String {
             && matches!(boundary, "。" | "，")
         {
             let i = pieces.len() - 1;
-            if sequence(prev, clause)
+            let subject = i > 0
+                && pieces[i - 1].1.is_empty()
+                && list_marker(pieces[i - 1].0)
+                && re!(r"^\p{Han}{2,4}$").is_match(prev)
+                && re!(r"^(需要|应该|必须|可以|还要|也要|要)[^不要是么]").is_match(clause);
+            if boundary == "。"
+                && (subject || list_marker(prev) && re!(r"^\p{Han}").is_match(clause))
+            {
+                pieces[i].1 = "";
+            } else if sequence(prev, clause)
                 || paired(prev, clause)
                 || (prev.starts_with('等') && prev.ends_with("以后") && clause.starts_with("我们"))
             {
@@ -115,6 +138,15 @@ pub fn repair(input: &str) -> String {
         r"(^|[，。！？； ])(今天|明天|后天|昨天|[下本这]?周[一二三四五六日天])(早上|上午|中午|下午|晚上|凌晨)((?:\d{1,2}|[一二两三四五六七八九十]{1,2})点(?:半|\d{1,2}分)?\p{Han}{2,8}?)[，。 ]?(?:呃+|嗯+|不对|说错了)[，。 ]?(\2(?!\3)(?:早上|上午|中午|下午|晚上|凌晨)\4)(?=[，。 ]?不是\3(?:[，。！？； ]|$))" => "$1$5"
     );
     s = clean(&s);
+    if let Some((first, second)) = s.split_once("2一个是")
+        && re!(r"[两三四五六七八九几][点条项个](问题|建议|原因|要求|方面|事情|变化|想法|意见|好处)[^，。！？；：\n]{0,16}[，。；：]一是[\p{Han}A-Za-z，。 ]{3,100}[。；]$").is_match(first)
+        && re!(r"^\p{Han}{3}").is_match(second)
+        && ![first, second].iter().any(|s| {
+            re!(r"[\d¥￥$元块钱价费折贵]|金额|预算|成本|便宜|划算|底线|[上下]限|编号|序号|货号").is_match(s)
+        })
+    {
+        s = s.replacen("2一个是", "二是", 1);
+    }
     adjust!(s,
         r"([我你他她])\1+(?=[想希需能会的在把要说觉])" => "$1",
         r"(需要|想要|希望|可以|[我你他她]们?(?:认为|觉得|希望|打算|准备|需要|应该))[，、 ]?\1+" => "$1",
@@ -172,7 +204,7 @@ fn paragraphs(s: &str) -> String {
     let mail = greeting.is_match(s) || s.contains("查收附件");
     for sentence in s.split_inclusive(['。', '！', '？']) {
         let n = sentence.chars().count();
-        let topic = re!(r"^(另外|还有|接下来|至于|最后|不过|同时|其次|然后|所以|关于|比如|举个例子|第[一二三四五六七八九])").is_match(sentence);
+        let topic = re!(r"^(另外|还有|接下来|至于|最后|不过|同时|其次|然后|所以|关于|比如|举个例子|第[一二三四五六七八九]|[一二三四五六七八九十]是)").is_match(sentence);
         if long && (size >= 55 && topic || size >= 95 && size + n > 155)
             || mail
                 && size > 0
@@ -271,16 +303,30 @@ mod tests {
 
     #[test]
     fn punctuation_uses_speaking_rate() {
-        let s = "资料收到了请检查附件。";
-        let words: Vec<_> = s.chars().map(|c| c.to_string()).collect();
-        let times = |delay: f32| {
-            (0..words.len())
+        let after_five = |s: &str, delay: f32| {
+            let words: Vec<_> = s.chars().map(|c| c.to_string()).collect();
+            let times = (0..words.len())
                 .map(|i| i as f32 * 0.14 + if i >= 5 { delay } else { 0. })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            pauses(s, &words, &times)
         };
-        assert_eq!(pauses(s, &words, &times(0.28)), "资料收到了。请检查附件。");
+        let s = "资料收到了请检查附件。";
+        assert_eq!(after_five(s, 0.28), "资料收到了。请检查附件。");
+        assert_eq!(
+            after_five("天气好的话我希望能出门。", 0.8),
+            "天气好的话，我希望能出门。"
+        );
         for d in [0., f32::NAN, -1.] {
-            assert_eq!(pauses(s, &words, &times(d)), s);
+            assert_eq!(after_five(s, d), s);
         }
+    }
+
+    #[test]
+    fn punctuation_breaks_long_lists_between_items() {
+        let a = "一是。".to_owned() + &"大家出发前记得看天气预报。".repeat(5);
+        let b = "二是。".to_owned() + &"把行李放到指定的地方。".repeat(5);
+        let text = repair(&format!("{a}{b}"));
+        assert_eq!(text, format!("{}\n\n{}", repair(&a), repair(&b)));
+        assert_eq!(repair(&text), text);
     }
 }

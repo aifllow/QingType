@@ -58,6 +58,7 @@ pub struct Entry {
 #[serde(default)]
 pub struct Settings {
     pub light: bool,
+    pub check_updates: bool,
     pub mode: String,
     pub mixed: bool,
     pub learn: bool,
@@ -86,6 +87,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             light: false,
+            check_updates: true,
             mode: "double".into(),
             mixed: true,
             learn: true,
@@ -146,6 +148,7 @@ impl Settings {
     pub fn load() -> Self {
         Self::parse(&prefs()).unwrap_or_else(|_| Self {
             learn: false,
+            check_updates: false,
             use_context: false,
             shared_learning: false,
             ..Self::default()

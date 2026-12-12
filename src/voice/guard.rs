@@ -84,12 +84,17 @@ pub(super) fn protected(a: &str, b: &str) -> bool {
         ].iter().all(|re| re.find_iter(a).map(|m|m.as_str()).eq(re.find_iter(b).map(|m|m.as_str())))
 }
 
+fn content(text: &str) -> impl Iterator<Item = char> {
+    text.chars().filter(|c| !"，。；、\n".contains(*c))
+}
+
 fn accepted(source: &str, output: &str, history: &str) -> bool {
     if source == output {
         return true;
     }
     if output.is_empty()
-        || re!(r"<\||\x1b|整理后|原文：|好的，以下|本次口述：|前文：").is_match(output)
+        || re!(r"<\||\x1b|整理后|原文：|好的，以下|本次口述(内容)?(如下)?：|前文：")
+            .is_match(output)
         || !protected(source, output)
         || source.matches(['？', '?']).count() > output.matches(['？', '?']).count()
         || source.ends_with(['？', '?']) && !output.ends_with(['？', '?'])
@@ -101,19 +106,22 @@ fn accepted(source: &str, output: &str, history: &str) -> bool {
     if b.len() * 100 < 55 * a.len() || b.len() * 100 > 132 * a.len() + 300 {
         return false;
     }
+    if a.len() <= 96 {
+        let transitions = re!(r"(^|[。！？\n])(还有|另外|不过|最后|同时)，");
+        if transitions.find_iter(source).count() > transitions.find_iter(output).count()
+            || b.len() > a.len() && source.replace('了', "") == output.replace('了', "")
+        {
+            return false;
+        }
+    }
+    if content(source).eq(content(output)) {
+        return true;
+    }
     if !history.is_empty() {
         let previous = terms(history);
         if terms(output)
             .difference(&terms(source))
             .any(|word| previous.contains(word))
-        {
-            return false;
-        }
-    }
-    if a.len() <= 96 {
-        let transitions = re!(r"(^|[。！？\n])(还有|另外|不过|最后|同时)，");
-        if transitions.find_iter(source).count() > transitions.find_iter(output).count()
-            || b.len() > a.len() && source.replace('了', "") == output.replace('了', "")
         {
             return false;
         }
@@ -183,6 +191,18 @@ pub(super) fn validate(source: &str, proposed: &str, history: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn punctuation_can_rejoin_words_seen_in_context() {
+        let heard = "我在。整理。书架。上的。画册。";
+        let edited = "我在整理书架上的画册。";
+        assert_eq!(validate(heard, edited, "我正在整理书房。"), edited);
+        assert_eq!(
+            validate("编号是 1。2。", "编号是 12。", ""),
+            "编号是 1。2。"
+        );
+    }
+
     #[test]
     fn rejects_changes_of_meaning() {
         for (a, b) in [
@@ -207,6 +227,7 @@ mod tests {
             "请用 Python。读数为-20度。",
             ""
         ));
+        assert!(!accepted("另外，明天再约。", "另外明天再约。", ""));
         assert!(!accepted("我明天要去开会。", "我明天要去开会了。", ""));
         assert!(!accepted("请注意，明天要带电脑。", "明天要带电脑。", ""));
     }

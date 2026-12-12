@@ -6,6 +6,7 @@ fn run() -> Result<(), String> {
     let cmd = args.next().unwrap_or_else(|| "settings".into());
     match cmd.as_str() {
         "prepare" => qingyan::keyboard::prepare()?,
+        "apply-update" => qingyan::install::update::apply(args.next().as_deref())?,
         "install" => qingyan::install::run(args.collect()).map_err(|e| e.to_string())?,
         "engine" => engine::run()?,
         "welcome" => ui::run(if qingyan::install::enabled() {
@@ -13,7 +14,7 @@ fn run() -> Result<(), String> {
         } else {
             "setup"
         }),
-        "setup" | "settings" | "lab" | "phrases" | "preferences" => ui::run(&cmd),
+        "updates" | "setup" | "settings" | "lab" | "phrases" | "preferences" => ui::run(&cmd),
         "hud" => ui::hud(),
         "speech-worker" => voice::worker().map_err(|e| e.to_string())?,
         "replay" => {
@@ -50,7 +51,7 @@ fn run() -> Result<(), String> {
         "--version" => println!("轻言 {}", env!("CARGO_PKG_VERSION")),
         _ => {
             return Err(
-                "用法　qingtype [welcome | setup | settings | preferences | lab | phrases | engine | replay]".into(),
+                "用法　qingtype [welcome | updates | setup | settings | preferences | lab | phrases | engine | replay]".into(),
             );
         }
     }

@@ -22,6 +22,7 @@ use std::{
 use strip::Strip;
 
 pub fn run() -> Result<(), String> {
+    crate::install::reminder::schedule();
     samples::prune(false);
     glib::timeout_add_seconds_local(3600, || {
         samples::prune(false);
@@ -247,8 +248,7 @@ impl Engine {
                 "Mode" => self.switch_mode(),
                 "InputMode" => self.switch_language(),
                 "Prefs" => {
-                    if let Ok(exe) = std::env::current_exe()
-                        && let Ok(mut child) = Command::new(exe).arg("preferences").spawn()
+                    if let Ok(mut child) = Command::new("/proc/self/exe").arg("preferences").spawn()
                     {
                         std::thread::spawn(move || child.wait());
                     }

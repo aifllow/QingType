@@ -1,5 +1,7 @@
 mod models;
 mod registry;
+pub mod reminder;
+pub mod update;
 use crate::config::{data, runtime};
 pub use models::{PACKS, Pack, download, import};
 pub use registry::{enable, enabled};

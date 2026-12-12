@@ -13,14 +13,16 @@ packaging/build-deb
 
 ```sh
 cd dist
-sha256sum -c qingtype_1.2.0_amd64.deb.sha256
-sudo apt install ./qingtype_1.2.0_amd64.deb
+sha256sum -c qingtype_1.3.0_amd64.deb.sha256
+sudo apt install ./qingtype_1.3.0_amd64.deb
 qingtype welcome
 ```
 
 「组件」页可从应用顶栏再次打开。复听模型安装后，到「偏好 → 听写 → 识别方案」选择，长文整理在同页选择「优先使用 4B」。没有相应模型时可继续用键盘。
 
 ## 迁移与卸载
+
+保留用户版时，在新版源码目录运行 `./install` 即可原地升级，已有词库、设置和模型会保留。升级会重启当前用户的 IBus。
 
 如果之前通过源码的 `./install` 安装过轻言，在安装系统包**之前**，从本版源码目录运行 `./install --detach`。它移除当前用户版的程序和注册项，保留词库、设置和模型。操作会重启用户的 IBus，建议先结束正在进行的输入。新装用户跳过这步。
 

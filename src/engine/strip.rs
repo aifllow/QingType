@@ -82,7 +82,7 @@ impl Strip {
         }
     }
     fn spawn() -> io::Result<Child> {
-        let child = Command::new(env::current_exe()?)
+        let child = Command::new("/proc/self/exe")
             .arg("hud")
             .env("GDK_BACKEND", "x11")
             .env("GTK_IM_MODULE", "gtk-im-context-simple")

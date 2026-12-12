@@ -215,7 +215,14 @@ impl Panel {
                 let list = ibus_prop_list_new();
                 ibus_prop_list_append(list, item);
                 ibus_prop_list_append(list, property(c"Mode", name, "Ctrl + ;"));
-                ibus_prop_list_append(list, property(c"Prefs", "轻言设置", ""));
+                ibus_prop_list_append(
+                    list,
+                    property(
+                        c"Prefs",
+                        concat!("轻言设置 · ", env!("CARGO_PKG_VERSION")),
+                        "",
+                    ),
+                );
                 ibus_engine_register_properties(self.object().as_ptr(), list)
             } else {
                 ibus_engine_update_property(self.object().as_ptr(), item)

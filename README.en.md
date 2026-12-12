@@ -12,13 +12,15 @@ Try typing **我用 Rust 写代码** without switching keyboards. Enter `woyongR
 
 The package targets **Ubuntu 26.04 x86-64 with GNOME and IBus**. The interface is in Chinese. If you previously ran `./install`, run `./install --detach` from the new source tree before installing the system package. It keeps your settings and models.
 
-Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.2.0/qingtype_1.2.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.2.0/qingtype_1.2.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
+Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.3.0/qingtype_1.3.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.3.0/qingtype_1.3.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
 
 ```sh
-sha256sum -c qingtype_1.2.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.2.0_amd64.deb
+sha256sum -c qingtype_1.3.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.3.0_amd64.deb
 ```
 
 Open **轻言 · QingType**, click **启用轻言** and pick QingType in the top bar. Sign out and back in if it hasn't appeared. The keyboard needs no model downloads.
+
+Starting with 1.3, the version appears in the top left. Click it to check for updates, install a new release or switch off daily checks. The system package requires administrator approval. Sign out and back in to reload the input method. Older versions need one manual upgrade.
 
 ## Try it
 
@@ -32,6 +34,6 @@ Open **轻言 · QingType**, click **启用轻言** and pick QingType in the top
 
 For dictation, open **组件**, select **离线听写** (about 419 MiB), review the terms and download. Switch to another input source and back to QingType. Focus a text field and hold F8 to speak, release to preview and press Space to insert. [Watch the voice indicator](docs/media/hud.mp4).
 
-Typing, speech recognition and editing run locally. Ordinary dictation does not save audio files. Confirmed test recordings are kept locally, up to five at a time, and removed at the next cleanup after 24 hours. Please report issues using invented examples.
+Typing, speech recognition and editing run locally. Ordinary dictation does not save audio files. Confirmed test recordings are kept locally, up to five at a time, and removed at the next cleanup after 24 hours. Update checks contact GitHub without sending your text, word lists or audio. Please report issues using invented examples.
 
 [User guide](docs/guide.md) · [Architecture](docs/architecture.md) · [Build](docs/build.md) · [Contribute](CONTRIBUTING.md) · [Third-party terms](THIRD_PARTY.md) · [GPL-3.0-or-later](LICENSE)

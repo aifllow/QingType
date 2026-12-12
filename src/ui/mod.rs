@@ -6,6 +6,7 @@ mod pad;
 mod preferences;
 mod setup;
 mod trials;
+mod updates;
 mod words;
 
 use crate::{config::Settings, hotkeys, keyboard, samples, text, voice};
@@ -183,26 +184,10 @@ fn icon_button(icon: &str, title: &str) -> gtk::Button {
         .build()
 }
 
-fn navigation(body: &gtk::Box, compact: &adw::Breakpoint) -> adw::ToggleGroup {
+fn navigation(body: &gtk::Box, brand: &gtk::MenuButton) -> adw::ToggleGroup {
     let header = adw::HeaderBar::new();
     header.add_css_class("topbar");
-    let brand = line(9);
-    let logo = gtk::gdk_pixbuf::PixbufLoader::with_type("svg").unwrap();
-    logo.set_size(36, 36);
-    logo.write(include_bytes!("../../assets/icon.svg")).unwrap();
-    logo.close().unwrap();
-    let mark = gtk::Image::from_paintable(Some(&gdk::Texture::for_pixbuf(&logo.pixbuf().unwrap())));
-    mark.set_pixel_size(36);
-    brand.append(&mark);
-    let wordmark = label("轻言", "wordmark");
-    wordmark.set_wrap(false);
-    brand.append(&wordmark);
-    brand.set_tooltip_text(Some(concat!(
-        "轻言 · QingType  ",
-        env!("CARGO_PKG_VERSION")
-    )));
-    compact.add_setter(&wordmark, "visible", Some(&false.to_value()));
-    header.pack_start(&brand);
+    header.pack_start(brand);
     let tabs = adw::ToggleGroup::new();
     tabs.set_homogeneous(true);
     tabs.set_valign(Align::Center);
@@ -216,6 +201,7 @@ struct Workspace {
     window: adw::ApplicationWindow,
     stack: gtk::Stack,
     editor: gtk::TextView,
+    brand: gtk::MenuButton,
     ui: Ui,
 }
 impl Workspace {
@@ -257,7 +243,8 @@ impl Workspace {
         let compact =
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 702px").unwrap());
         compact.add_setter(&body, "css-classes", Some(&["compact"].to_value()));
-        let tabs = navigation(&body, &compact);
+        let brand = updates::build(&ui, &compact);
+        let tabs = navigation(&body, &brand);
         body.append(&stack);
         let page = |name: &str, title: &str, icon: &str| {
             let page = column(20);
@@ -382,14 +369,24 @@ impl Workspace {
             window,
             stack,
             editor,
+            brand,
             ui,
         }
     }
     fn show(&self, name: &str) {
-        self.stack.set_visible_child_name(name);
+        if name != "updates" {
+            self.stack.set_visible_child_name(name);
+        }
         self.ui.refresh();
         self.window.present();
-        if name == "settings" {
+        if name == "updates" {
+            let menu = self.brand.clone();
+            glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                if menu.is_mapped() {
+                    menu.popup()
+                }
+            });
+        } else if name == "settings" {
             self.editor.grab_focus();
         }
     }

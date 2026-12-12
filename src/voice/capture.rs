@@ -160,7 +160,7 @@ pub(super) fn record(input: Input, session: &mut Session) -> io::Result<String> 
 fn connect(prefs: &Settings, retry: bool) -> io::Result<(Process, UnixStream)> {
     let (mut client, child) = UnixStream::pair()?;
     let worker = Process::spawn(
-        Command::new(std::env::current_exe()?)
+        Command::new("/proc/self/exe")
             .arg("speech-worker")
             .env("OMP_NUM_THREADS", "2")
             .env("OPENBLAS_NUM_THREADS", "1")

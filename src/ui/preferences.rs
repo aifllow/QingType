@@ -299,9 +299,21 @@ pub(super) fn build(page: &gtk::Box, ui: &Ui) {
             "联测  {}",
             key_label(&hotkeys::test_key(&p.voice_key))
         ));
-        live.set_sensitive(!p.voice_direct && p.style == "smart");
+        let smart = !p.voice_direct && p.style == "smart";
+        live.set_sensitive(smart);
         style.set_sensitive(!p.voice_direct);
-        model.set_sensitive(!p.voice_direct && p.style == "smart");
+        model.set_sensitive(smart);
+        model.set_subtitle(if !smart {
+            ""
+        } else if !voice::available("fast") && !voice::available("quality") {
+            "未安装整理模型，仅用规则修正断句"
+        } else if p.voice_model == "auto" {
+            "长段和断句异常的短句会在停录后校对"
+        } else if !voice::available(&p.voice_model) {
+            "所选模型未安装，使用已有模型"
+        } else {
+            ""
+        });
         asr.set_sensitive(!p.voice_direct);
         asr.set_subtitle(if p.voice_direct {
             "逐句模式使用 SenseVoice"

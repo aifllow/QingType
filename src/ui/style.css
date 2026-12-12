@@ -32,7 +32,6 @@ headerbar.topbar {
   box-shadow: none;
   padding: 13px 12px 10px 22px;
 }
-.wordmark { font-size: 19px; font-weight: 750; letter-spacing: 1px; }
 toggle-group {
   padding: 4px;
   border-radius: 99px;
@@ -180,3 +179,11 @@ toggle-group.navigation toggle:checked {
 .actions .confirm { min-width: 85px; }
 .actions .polish:checked { background: #ddcdff; color: #251c36; }
 .compact .counter { font-size: 11px; margin: 0; }
+.brand > button { padding: 2px 6px; border-radius: 13px; }
+.brand .wordmark { font-size: 16px; font-weight: 750; }
+.version { font-size: 11px; font-weight: 600; opacity: .78; font-feature-settings: "tnum"; }
+.compact headerbar.topbar { padding: 10px 5px; }
+.compact .brand > button { padding: 0; }
+.update-dot { min-width: 9px; min-height: 9px; border-radius: 50%; background: #ff955b; border: 2px solid var(--window-bg-color); }
+.release-card { min-width: 242px; padding: 12px 12px 2px; }
+.version-id { font-weight: 650; color: var(--lilac); background: var(--soft); border-radius: 20px; padding: 3px 9px; }
