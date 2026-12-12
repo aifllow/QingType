@@ -259,6 +259,26 @@ fn linked_fragments_survive_reopen_without_storing_a_sentence() {
 }
 
 #[test]
+fn repeated_first_choice_stops_writing_at_the_daily_limit() {
+    let (dir, mut c) = sandbox(false);
+    let part = Part {
+        keys: "shijian".into(),
+        text: "事件".into(),
+        mode: Mode::Full,
+    };
+    let parts = std::slice::from_ref(&part);
+    for _ in 0..8 {
+        assert!(c.memory.record(parts, true, "", "shi jian", ""));
+    }
+    let db = dir.path().join("choices.json.sqlite3");
+    let saved = fs::read(&db).unwrap();
+    assert!(c.memory.record(parts, false, "", "shi jian", ""));
+    assert_eq!(fs::read(&db).unwrap(), saved);
+    fs::remove_file(db).unwrap();
+    assert!(!c.memory.record(parts, false, "", "shi jian", ""));
+}
+
+#[test]
 fn two_deliberate_changes_reverse_a_strong_choice() {
     let (_dir, mut c) = sandbox(false);
     let select = |c: &mut Composer, word: &str| {

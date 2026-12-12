@@ -13,6 +13,7 @@ use std::{
 const WORD: usize = 8;
 const PHRASE: usize = 48;
 const MAX: usize = 2048;
+const MAX_WEIGHT: f64 = 8.;
 const LOCAL: [u8; 17] = [0; 17];
 const FILES: [&str; 3] = [
     "choices.json",
@@ -162,7 +163,7 @@ impl Entry {
     }
 
     fn valid(&self) -> bool {
-        if !(self.weight > 0. && self.weight <= 8.) {
+        if !(self.weight > 0. && self.weight <= MAX_WEIGHT) {
             return false;
         }
         if let Some(word) = self.word() {
@@ -515,7 +516,7 @@ impl Memory {
         }
         let entry = Entry {
             value,
-            weight: (current + amount).min(if inferred { 0.85 } else { 8. }),
+            weight: (current + amount).min(if inferred { 0.85 } else { MAX_WEIGHT }),
             day: today,
         };
         if let Some(text) = entry.word() {
@@ -591,6 +592,10 @@ impl Memory {
                         v.iter()
                             .find(|e| self.resolve(r, context, e).as_ref() == Some(&text))
                     }) {
+                        if found.weight == MAX_WEIGHT && found.day == day() && self.dirty.is_empty()
+                        {
+                            return true;
+                        }
                         self.bump(k, found.value.clone(), 0.2, false, r);
                         return self.save();
                     }
