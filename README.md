@@ -2,6 +2,10 @@
   <img src="assets/icon.svg" width="76" alt="">
   <h1>轻言 · QingType</h1>
   <p>Ubuntu 上的中文输入法。双拼、全拼和英文可以混着打，也能离线听写。</p>
+  <p> Ubuntu 上有很多非常优秀的输入法，但是我个人比较懒，总觉得各种配置麻烦或者使用起来不够顺手（因为我习惯了双拼的小鹤输入方案）觉得配置起来比较麻烦。所以，就尝试着能不能自己设计一个输入法符合自己的习惯，把所有的东西都设置好，我就只管简简单单的使用。</p>
+  <p>经过一段时间的使用，感觉用起来不错，索性就打包开源一个分享给大家，如果你也在找一款简单好用的全拼或者双拼输入法，如果 轻言 恰好能帮到你，甚幸！</p>
+  <p>感谢生长在这个时代，AI 帮助我做了很多内容，也感谢开源社区的各位前辈，轻言是个人兴趣维护的项目，感谢开源社区的前辈们的贡献！</p>
+  <p>我希望轻言接下来逐渐具备这样的特性：你越自然地使用它，它越了解你的表达习惯，而维护输入法本身所需要付出的精力越来越少。</p>
   <p><a href="https://github.com/aifllow/QingType/releases/latest"><strong>下载 .deb</strong></a>　·　<a href="docs/guide.md">使用指南</a>　·　<a href="docs/media/typing.mp4">看 14 秒演示</a>　·　<a href="README.en.md">English</a></p>
   <a href="docs/media/typing.mp4"><img src="docs/settings.png" width="720" alt="轻言试打页。可以直接打字、按 F8 听写，或照着左下角的提示练习双拼。"></a>
 </div>
