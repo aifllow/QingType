@@ -5,9 +5,9 @@ mod pinyin;
 mod semantic;
 mod spelling;
 
+pub use crate::text::terms::TECH;
 pub use editing::{View, abbreviate, candidate_index};
 pub use learning::{clear_learning, learned_count};
-pub use mixed::TECH;
 pub use spelling::prepare;
 
 use crate::{
@@ -31,7 +31,7 @@ const WINDOW: usize = PAGE * 4;
 const RECENT: Duration = Duration::from_secs(12);
 
 pub fn canonical(s: &str) -> bool {
-    mixed::known(&s.to_ascii_lowercase()) == Some(s)
+    text::terms::known(s) == Some(s)
 }
 
 fn han(s: &str) -> bool {
@@ -542,7 +542,7 @@ impl Composer {
                 items.extend(second.choices.into_iter().take(1));
             }
             if mixed {
-                if let Some(s) = mixed::known(&lower) {
+                if let Some(s) = text::terms::known(&lower) {
                     items.push(Choice::new(s.into(), active));
                 }
                 if mixed::english(&lower) {

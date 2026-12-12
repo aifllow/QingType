@@ -94,10 +94,13 @@ fn slot(mib: usize) -> Option<File> {
     Some(lock)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Segment {
     raw: String,
     prepared: String,
+    alternate: String,
+    local: String,
+    live: String,
     forced: bool,
 }
 
@@ -213,10 +216,10 @@ pub fn edit(text: &str, settings: &Settings, before: &str) -> Recording {
     } else {
         String::new()
     };
-    let preference = settings.voice_model.clone();
+    let prefs = settings.clone();
     Recording::run(move |control, tx| {
-        let basic = repair(&raw);
-        let (text, notice) = draft::refine(&basic, &previous, &preference, &control, false);
+        let basic = text::smart(&repair(&raw), &prefs, &previous, "");
+        let (text, notice) = draft::refine(&basic, &previous, &prefs.voice_model, &control, false);
         if !control.cancelled() {
             let _ = tx.send(Event::Finished {
                 raw,
@@ -254,7 +257,6 @@ fn listen(
             constrained: false,
             pcm: test.then(Vec::new),
             parts: vec![],
-            reviewed: vec![],
             draft: None,
             stable: String::new(),
             provisional: false,
@@ -283,7 +285,6 @@ struct Session {
     committed: bool,
     pcm: Option<Vec<u8>>,
     parts: Vec<Segment>,
-    reviewed: Vec<(usize, String)>,
     draft: Option<draft::Background>,
     stable: String,
     provisional: bool,
@@ -332,17 +333,11 @@ impl Session {
         let mut text = String::new();
         let mut forced = false;
         let smart = self.prefs.style == "smart";
-        for (id, part) in self.parts.iter().enumerate() {
+        for part in &self.parts {
             if smart && forced && text.ends_with('。') {
                 text.pop();
             }
-            let first = if smart { &part.prepared } else { &part.raw };
-            let phrase = self
-                .reviewed
-                .iter()
-                .find(|(i, _)| *i == id)
-                .map_or(first, |(_, s)| s);
-            text = join(text, phrase);
+            text = join(text, if smart { &part.prepared } else { &part.raw });
             forced = part.forced;
         }
         match self.prefs.style.as_str() {
@@ -389,10 +384,13 @@ impl Session {
                 self.send(Event::Commit(text));
                 self.committed = true;
             }
-            Message::Segment { part, .. } => {
+            Message::Segment { mut part, .. } => {
                 self.draft = None;
                 self.provisional = false;
                 let forced = part.forced;
+                if self.prefs.style == "smart" {
+                    part.prepare(&self.prefs);
+                }
                 self.parts.push(part);
                 self.stable = self.basic();
                 let shown = if forced {
@@ -424,10 +422,20 @@ impl Session {
     }
 
     fn review(&mut self, edits: Vec<(usize, String)>) {
-        if !edits.is_empty() {
-            self.reviewed = edits;
-            self.stable = self.basic();
+        if edits.is_empty() || self.prefs.style != "smart" {
+            return;
         }
+        text::with_reserved(&self.prefs, |reserved| {
+            for (id, second) in edits {
+                if let Some(part) = self.parts.get_mut(id)
+                    && let Some(edited) =
+                        evidence::choose(&part.prepared, &part.live, &second, reserved)
+                {
+                    part.prepared = edited;
+                }
+            }
+        });
+        self.stable = self.basic();
     }
 
     fn finish(mut self, mut notice: String) {

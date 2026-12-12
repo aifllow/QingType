@@ -2,6 +2,7 @@ mod field;
 mod habits;
 mod referents;
 mod spacing;
+pub(crate) mod terms;
 mod words;
 use crate::config::Settings;
 pub use field::Field;
@@ -34,7 +35,7 @@ pub fn suggest(s: &str, p: &Settings, left: &str, right: &str) -> Option<String>
     if !p.use_context || literal_context(left, right) {
         return None;
     }
-    let text = replace(s, p, left, right);
+    let text = replace(s, p, left, right, false);
     (text != s).then_some(text)
 }
 fn protected<'a>(p: &'a Settings, manual: &'a words::Pairs) -> Vec<&'a str> {
@@ -45,12 +46,18 @@ fn protected<'a>(p: &'a Settings, manual: &'a words::Pairs) -> Vec<&'a str> {
         .filter(|s| !s.is_empty())
         .collect()
 }
-fn replace(s: &str, p: &Settings, left: &str, right: &str) -> String {
+pub(crate) fn with_reserved<T>(p: &Settings, f: impl FnOnce(&[&str]) -> T) -> T {
+    f(&protected(p, &words::snapshot()))
+}
+fn replace(s: &str, p: &Settings, left: &str, right: &str, spoken: bool) -> String {
     let manual = words::snapshot();
     let protected = protected(p, &manual);
     let mut value = words::apply(s, p, &manual, left, right);
     if value == s && p.shared() {
         value = habits::apply(s, left, right, &protected)
+    }
+    if spoken {
+        value = terms::resolve(value, &protected);
     }
     if p.semantic {
         referents::resolve(&value, left, right, &protected)
@@ -62,7 +69,7 @@ pub fn smart(s: &str, p: &Settings, left: &str, right: &str) -> String {
     if literal_context(left, right) {
         return s.into();
     }
-    let value = replace(s, p, left, right);
+    let value = replace(s, p, left, right, true);
     if p.spacing {
         let names: Vec<_> = p.glossary.values().map(|v| v.name.as_str()).collect();
         spacing::format_names(&value, left, right, &names)

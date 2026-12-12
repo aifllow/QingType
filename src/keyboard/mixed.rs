@@ -1,31 +1,13 @@
 use super::{Composer, Mode, Reading, pinyin};
-use crate::text;
-use regex::Regex;
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    sync::LazyLock,
+use crate::text::{
+    self,
+    terms::{TECH, known},
 };
+use regex::Regex;
+use std::{collections::HashSet, fs, sync::LazyLock};
 
-pub const TECH: &str =
-    "OK Ubuntu libpinyin Linux Windows macOS Android iOS iPhone iPad MacBook Apple
-CMake Cargo Python Java JavaScript
-TypeScript GitHub GitLab Git Docker Kubernetes Redis PostgreSQL MySQL SQLite
-VSCode Firefox Chrome Google Gmail YouTube Telegram Slack Zoom Notion Figma
-Excel Word PowerPoint PDF Markdown JSON HTML CSS YAML SQL HTTP HTTPS
-WiFi USB GPU CPU NVIDIA CUDA RTX API SDK IDE UI UX Qt GNOME Wayland
-IBus Fcitx Rime Bash Shell Terminal React Node Rust Swift Golang Kotlin
-WeChat iCloud Photos Web App Bug debug build commit push pull merge
-review test meeting email hello world server client package version
-download install update cloud office code demo release project video
-Teams Bluetooth PyPI pip npm sudo apt vim";
 const COLLOCATIONS: &str = "升级 安装 更新 下载 运行 配置 编译 部署 调试 解析 转成 转换 接口 文档 版本 代码 设计 开发 看下 看一下 聊一下";
 
-static NAMES: LazyLock<HashMap<String, &str>> = LazyLock::new(|| {
-    TECH.split_whitespace()
-        .map(|s| (s.to_ascii_lowercase(), s))
-        .collect()
-});
 static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
     let mut names: Vec<_> = TECH.split_whitespace().collect();
     names.sort_by_key(|s| std::cmp::Reverse(s.len()));
@@ -75,9 +57,6 @@ pub(super) fn warmup() {
     LazyLock::force(&TOKENS);
 }
 
-pub(super) fn known(lower: &str) -> Option<&'static str> {
-    NAMES.get(lower).copied()
-}
 pub(super) fn english(lower: &str) -> bool {
     ENGLISH.words.contains(lower)
 }

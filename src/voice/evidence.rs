@@ -1,10 +1,8 @@
-use super::{RATE, decode::decode, guard, punctuation};
-use crate::text::rx as re;
-use crate::{
-    keyboard::TECH,
-    text::{head, tail},
+use super::{RATE, Segment, decode::decode, guard, punctuation};
+use crate::text::{
+    head, rx as re, tail,
+    terms::{TECH, custom, english, known, literal, near},
 };
-use regex::Regex;
 use sherpa_onnx::OfflineRecognizer;
 use similar::{Algorithm, DiffTag, capture_diff_slices, get_diff_ratio};
 
@@ -74,23 +72,11 @@ pub(super) fn preview(text: &str, tokens: &[String], times: &[f32]) -> (String, 
     )
 }
 
-fn english() -> &'static Regex {
-    re!(r"[A-Za-z][A-Za-z0-9_+#-]*")
-}
-fn known(term: &str) -> Option<&'static str> {
-    TECH.split_whitespace()
-        .find(|w| w.eq_ignore_ascii_case(term))
-}
 fn unknown(s: &str) -> bool {
     english()
         .find_iter(s)
         .any(|m| m.len() > 1 && known(m.as_str()).is_none())
 }
-fn literal(text: &str, m: regex::Match<'_>) -> bool {
-    re!(r"[a-zA-Z0-9_./\\@#$=:+\-\x60]$|(变量|函数|文件名|标识符|用户名|账号|名字|名叫|名为|应用名) *$").is_match(&text[..m.start()])
-        || re!(r"^([/\\@=(\x60]|\.[A-Za-z0-9_])").is_match(&text[m.end()..])
-}
-
 fn skeleton(s: &str) -> String {
     english()
         .replace_all(s, "#")
@@ -100,14 +86,12 @@ fn skeleton(s: &str) -> String {
 }
 
 fn restored(a: &str, b: &str) -> Option<&'static str> {
-    if a.len() < 3
-        || a.len() >= b.len()
-        || b.len() - a.len() > 2
-        || !b.starts_with(a) && !b.ends_with(a)
-    {
-        return None;
-    }
-    known(b)
+    let name = known(b)?;
+    let clipped = a.len() >= 3
+        && a.len() < b.len()
+        && b.len() - a.len() <= 2
+        && (b.starts_with(a) || b.ends_with(a));
+    (clipped || name.starts_with(char::is_uppercase) && near(a, name)).then_some(name)
 }
 
 fn corroborate(text: &str, m: regex::Match<'_>, b: &str, local: &str) -> Option<&'static str> {
@@ -161,13 +145,14 @@ fn corroborate(text: &str, m: regex::Match<'_>, b: &str, local: &str) -> Option<
     options.next().is_none().then_some(word)
 }
 
-fn vocabulary(text: &str, other: &str, local: &str) -> String {
+fn vocabulary(text: &str, other: &str, local: &str, reserved: &[&str]) -> String {
     let mut text = text.to_owned();
     if let (Some(a), Some(b)) = (
         re!(r"(?i)g[ei]t *(hub|upub)").find(&text),
         re!(r"(?i)gitt? *hub").find(other),
     ) && re!(r"^\s*(上(的)?|的)?(项目|仓库|代码|分支|主页|开源|链接|账号|地址)")
         .is_match(&text[a.end()..])
+        && !custom(a.as_str(), reserved)
         && !literal(&text, a)
         && !literal(other, b)
         && text[..a.start()] == other[..b.start()]
@@ -181,7 +166,7 @@ fn vocabulary(text: &str, other: &str, local: &str) -> String {
         let m = cap.get(0).unwrap();
         let next = words.next();
         let word = m.as_str();
-        if literal(&text, m) {
+        if custom(word, reserved) || literal(&text, m) {
             return word.to_owned();
         }
         if let Some(name) = known(word) {
@@ -206,7 +191,17 @@ fn vocabulary(text: &str, other: &str, local: &str) -> String {
         .into_owned()
 }
 
-pub(super) fn correct(model: &OfflineRecognizer, samples: &[f32]) -> Option<(String, String)> {
+impl Segment {
+    pub(super) fn prepare(&mut self, prefs: &crate::config::Settings) {
+        self.prepared = crate::text::with_reserved(prefs, |reserved| {
+            vocabulary(&self.prepared, &self.alternate, &self.local, reserved)
+        });
+        self.alternate = String::new();
+        self.local = String::new();
+    }
+}
+
+pub(super) fn correct(model: &OfflineRecognizer, samples: &[f32]) -> Option<Segment> {
     let first = decode(model, samples, Some(RATE))?;
     let raw = first.text;
     if raw.is_empty() {
@@ -215,14 +210,15 @@ pub(super) fn correct(model: &OfflineRecognizer, samples: &[f32]) -> Option<(Str
     let times = first.timestamps.as_deref().unwrap_or(&[]);
     let mut draft = punctuation::pauses(&raw, &first.tokens, times);
     let ambiguous = re!(r"(^|[，。！？；])(千万|一定|可|请|也|先)被\p{Han}{3}").is_match(&raw);
+    let mut second = String::new();
+    let mut local = String::new();
     if unknown(&raw) || ambiguous {
         let alternate = |audio: &[f32]| {
             decode(model, audio, Some(RATE * 16 / 100))
                 .map(|r| r.text)
                 .unwrap_or_default()
         };
-        let second = alternate(samples);
-        let mut local = String::new();
+        second = alternate(samples);
         if first.tokens.len() == times.len() && first.tokens.concat() == raw {
             if ambiguous && !raw.contains('了') && raw.replacen('被', "别", 1) == second {
                 let tail = 2 * RATE / 5;
@@ -269,11 +265,14 @@ pub(super) fn correct(model: &OfflineRecognizer, samples: &[f32]) -> Option<(Str
                 }
             }
         }
-        draft = vocabulary(&draft, &second, &local);
-    } else {
-        draft = vocabulary(&draft, "", "");
     }
-    Some((raw, draft))
+    Some(Segment {
+        raw,
+        prepared: draft,
+        alternate: second,
+        local,
+        ..Segment::default()
+    })
 }
 
 fn compact(s: &str) -> Vec<char> {
@@ -352,15 +351,17 @@ fn simplified(text: &str) -> Option<String> {
     }
 }
 
-pub(super) fn choose(fast: &str, live: &str, second: &str) -> Option<String> {
+pub(super) fn choose(fast: &str, live: &str, second: &str, reserved: &[&str]) -> Option<String> {
     let second = clock(simplified(second).as_deref().unwrap_or(second));
-    if !guard::protected(fast, &second)
-        || second.contains('\n')
-        || fancy!(r"(.{2,12})\1{3,}").is_match(&second).unwrap_or(true)
-    {
+    if second.contains('\n') || fancy!(r"(.{2,12})\1{3,}").is_match(&second).unwrap_or(true) {
         return None;
     }
-    let (a, b) = (compact(fast), compact(&second));
+    let second = vocabulary(&second, "", "", reserved);
+    let supported = vocabulary(fast, &second, live, reserved);
+    if !guard::protected(&supported, &second) {
+        return None;
+    }
+    let (a, b) = (compact(&supported), compact(&second));
     if b.is_empty() || b.len() * 100 < 65 * a.len() || b.len() * 10 > a.len() * 14 + 20 {
         return None;
     }
@@ -391,6 +392,13 @@ pub(super) fn choose(fast: &str, live: &str, second: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vocabulary(text: &str, other: &str, local: &str) -> String {
+        super::vocabulary(text, other, local, &[])
+    }
+    fn choose(fast: &str, live: &str, second: &str) -> Option<String> {
+        super::choose(fast, live, second, &[])
+    }
 
     #[test]
     fn echoes_and_numbers() {
@@ -436,6 +444,29 @@ mod tests {
         assert_eq!(
             vocabulary("更新get upub的分支。", "更新gitthub的分支。", ""),
             "更新GitHub的分支。"
+        );
+    }
+
+    #[test]
+    fn names_before_guard() {
+        let a = "请别推送到ktHub的分支，版本是2.1。";
+        let b = "请别推送到github的分支，版本是2.1。";
+        assert_eq!(choose(a, "", b).unwrap(), b.replace("github", "GitHub"));
+        assert!(super::choose(a, "", b, &["KTHub"]).is_none());
+        for bad in [
+            b.replace("2.1", "2.2"),
+            b.replace("别", ""),
+            b.replace("github", "GitLab"),
+        ] {
+            assert!(choose(a, "", &bad).is_none());
+        }
+        assert_eq!(
+            vocabulary("使用ktLab。", "使用GitLab。", ""),
+            "使用GitLab。"
+        );
+        assert_eq!(
+            vocabulary("变量名为ktHub。", "变量名为GitHub。", ""),
+            "变量名为ktHub。"
         );
     }
 

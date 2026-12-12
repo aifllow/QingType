@@ -113,8 +113,6 @@ fn online() -> io::Result<(Online, Vad)> {
 struct Request {
     id: usize,
     audio: Vec<f32>,
-    live: String,
-    fast: String,
 }
 
 struct Review {
@@ -134,10 +132,8 @@ impl Review {
                 return;
             };
             for job in tasks {
-                if let Some(second) = decode(&asr, &job.audio, None)
-                    && let Some(edited) = evidence::choose(&job.fast, &job.live, &second.text)
-                {
-                    let _ = results.send((job.id, edited));
+                if let Some(second) = decode(&asr, &job.audio, None) {
+                    let _ = results.send((job.id, second.text));
                 }
             }
         });
@@ -312,13 +308,17 @@ pub fn worker() -> io::Result<()> {
         }
         phrase.update(&online, offline.as_ref(), boundary)?;
         if boundary && phrase.stream.is_some() {
-            let (raw, prepared) = offline
+            let mut part = offline
                 .as_ref()
                 .and_then(|asr| evidence::correct(asr, &phrase.audio))
-                .unwrap_or_else(|| (phrase.live.clone(), phrase.live.clone()));
-            if raw.chars().any(char::is_alphanumeric) {
+                .unwrap_or_else(|| Segment {
+                    raw: phrase.live.clone(),
+                    prepared: phrase.live.clone(),
+                    ..Segment::default()
+                });
+            if part.raw.chars().any(char::is_alphanumeric) {
                 if (optional.is_some() || review.is_some())
-                    && evidence::needs_review(&raw, &phrase.live)
+                    && evidence::needs_review(&part.raw, &phrase.live)
                 {
                     if let Some((name, words)) = optional.take() {
                         review = Some(Review::begin(name, words));
@@ -327,19 +327,12 @@ pub fn worker() -> io::Result<()> {
                         let _ = review.requests.try_send(Request {
                             id,
                             audio: phrase.audio,
-                            live: phrase.live,
-                            fast: raw.clone(),
                         });
                     }
                 }
-                send(Message::Segment {
-                    end: total,
-                    part: Segment {
-                        raw,
-                        prepared,
-                        forced,
-                    },
-                })?;
+                part.live = phrase.live;
+                part.forced = forced;
+                send(Message::Segment { end: total, part })?;
                 id += 1;
             } else {
                 send(Message::Partial(String::new()))?;
