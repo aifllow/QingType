@@ -4,7 +4,7 @@ use blake2::{Blake2b, Digest, digest::consts::U16};
 use rusqlite::{Connection, OpenFlags, params, types::Value};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -18,24 +18,64 @@ const LOCAL: [u8; 17] = [0; 17];
 const FILES: [&str; 3] = [
     "choices.json",
     "choices.json.sqlite3",
-    "choices.json.sqlite3-journal",
+    "choices.json.sqlite3-wal",
 ];
 type Key = [u8; 16];
-type Stamp = [Option<(u64, SystemTime)>; 2];
+type Stamp = [Option<(u64, SystemTime)>; FILES.len()];
+
+type StorageResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn initialized(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='choices')",
+        [],
+        |row| row.get(0),
+    )
+}
+
+fn checkpoint(db: &Connection) -> StorageResult {
+    let busy: i32 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    if busy != 0 {
+        return Err("词库正被占用，请关闭其他实例后重试清除".into());
+    }
+    Ok(())
+}
 
 pub fn clear_learning() -> Result<(), String> {
-    for name in FILES {
-        if let Err(e) = fs::remove_file(crate::config::data().join(name))
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(e.to_string());
+    clear_at(&crate::config::data()).map_err(|e| e.to_string())
+}
+
+pub(super) fn clear_at(path: &Path) -> StorageResult {
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let lock = File::open(path)?;
+    lock.lock()?;
+    let legacy = path.join(FILES[0]);
+    if legacy.try_exists()? {
+        fs::remove_file(legacy)?;
+    }
+    let file = path.join(FILES[1]);
+    if file.try_exists()? {
+        let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(Duration::from_millis(250))?;
+        if initialized(&db)? {
+            db.execute_batch("PRAGMA secure_delete=ON; DELETE FROM choices;")?;
         }
+        checkpoint(&db)?;
     }
     Ok(())
 }
 
 pub fn learned_count() -> usize {
     Memory::new(&crate::config::data()).count()
+}
+
+pub(crate) fn pending_checkpoint() -> bool {
+    crate::config::data()
+        .join(FILES[2])
+        .metadata()
+        .is_ok_and(|meta| meta.len() > 0)
 }
 
 fn digest(parts: &[&[u8]]) -> Key {
@@ -181,6 +221,7 @@ impl Entry {
 #[derive(Default)]
 pub(super) struct Memory {
     path: PathBuf,
+    writer: Option<Connection>,
     legacy: HashMap<String, String>,
     rows: HashMap<Key, Vec<Entry>>,
     lengths: HashSet<usize>,
@@ -208,8 +249,8 @@ impl Memory {
     }
 
     fn signature(&self) -> Stamp {
-        [0, 1].map(|i| {
-            let meta = self.path.join(FILES[i]).metadata().ok()?;
+        FILES.map(|name| {
+            let meta = self.path.join(name).metadata().ok()?;
             Some((meta.ino(), meta.modified().ok()?))
         })
     }
@@ -219,10 +260,21 @@ impl Memory {
         if self.stamp == Some(stamp) {
             return;
         }
+        self.writer = None;
         self.break_context();
         self.dirty.clear();
         self.rows.clear();
         self.lengths.clear();
+        self.legacy.clear();
+        self.stamp = None;
+        let lock = match File::open(&self.path) {
+            Ok(lock) if lock.try_lock_shared().is_ok() => lock,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.stamp = Some(stamp);
+                return;
+            }
+            _ => return,
+        };
         self.legacy = fs::read(self.path.join(FILES[0]))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -232,12 +284,12 @@ impl Memory {
             n += 1;
             n <= 1000 && v.chars().count() <= WORD && valid(k, v)
         });
-        if stamp[1].is_some() && self.read_db().is_err() {
-            self.stamp = None;
+        if self.path.join(FILES[1]).exists() && self.read_db().is_err() {
             return;
         }
         self.prune_links();
-        self.stamp = Some(stamp);
+        self.stamp = Some(self.signature());
+        drop(lock);
     }
 
     fn read_db(&mut self) -> rusqlite::Result<()> {
@@ -246,6 +298,9 @@ impl Memory {
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
         db.busy_timeout(Duration::from_millis(30))?;
+        if !initialized(&db)? {
+            return Ok(());
+        }
         let mut statement = db.prepare("SELECT k,v,weight,day FROM choices LIMIT ?")?;
         let rows = statement.query_map([MAX], |r| {
             Ok((
@@ -266,8 +321,14 @@ impl Memory {
         Ok(())
     }
 
-    fn save(&mut self) -> bool {
-        if self.dirty.is_empty() {
+    fn save(&mut self, forget: Option<(&str, &str)>) -> bool {
+        let legacy = forget.and_then(|(raw, text)| {
+            self.legacy
+                .get(raw)
+                .is_some_and(|v| v == text)
+                .then_some(raw)
+        });
+        if self.dirty.is_empty() && legacy.is_none() {
             return false;
         }
         if self.count() > MAX {
@@ -284,38 +345,57 @@ impl Memory {
             }
         }
         self.prune_links();
-        if self.write_db().is_err() {
+        if self.persist(forget.is_some(), legacy).is_err() {
             self.stamp = None;
             self.reload();
             return false;
         }
-        self.stamp = Some(self.signature());
         self.dirty.clear();
         true
     }
 
-    fn write_db(&self) -> Result<(), Box<dyn std::error::Error>> {
+    fn persist(&mut self, purge: bool, legacy: Option<&str>) -> StorageResult {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.path)?;
-        let path = self.path.join(FILES[1]);
-        if !path.exists() {
-            OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&path)?;
+        let lock = File::open(&self.path)?;
+        lock.try_lock()?;
+        if self.stamp != Some(self.signature()) {
+            return Err("选词已更改".into());
         }
-        let mut db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_millis(30))?;
+        if !self.dirty.is_empty() {
+            self.write_db(purge)?;
+        }
+        if let Some(raw) = legacy {
+            let path = self.path.join(FILES[0]);
+            self.legacy.remove(raw);
+            if self.legacy.is_empty() {
+                fs::remove_file(path)?;
+            } else {
+                let file = tempfile::NamedTempFile::new_in(&self.path)?;
+                serde_json::to_writer(&file, &self.legacy)?;
+                file.persist(path)?;
+            }
+        }
+        self.stamp = Some(self.signature());
+        Ok(())
+    }
+
+    fn write_db(&mut self, purge: bool) -> StorageResult {
+        let opening = self.writer.is_none();
+        if opening {
+            self.writer = Some(self.open_writer()?);
+        }
+        let db = self.writer.as_mut().unwrap();
         let tx = db.transaction()?;
-        tx.execute_batch(
-            "PRAGMA secure_delete=ON;
-            CREATE TABLE IF NOT EXISTS choices(
+        if opening {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS choices(
                 k BLOB NOT NULL, v NOT NULL, weight REAL NOT NULL, day INTEGER NOT NULL,
                 PRIMARY KEY(k,v)) WITHOUT ROWID;",
-        )?;
+            )?;
+        }
         for k in &self.dirty {
             tx.execute("DELETE FROM choices WHERE k=?", [k])?;
             for row in self.rows.get(k).into_iter().flatten() {
@@ -325,7 +405,32 @@ impl Memory {
                 )?;
             }
         }
-        Ok(tx.commit()?)
+        tx.commit()?;
+        if purge {
+            checkpoint(db)?;
+        }
+        Ok(())
+    }
+
+    fn open_writer(&self) -> StorageResult<Connection> {
+        let path = self.path.join(FILES[1]);
+        if !path.exists() {
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)?;
+        }
+        let db = Connection::open(path)?;
+        db.busy_timeout(Duration::from_millis(30))?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=FULL;
+            PRAGMA secure_delete=ON;
+            PRAGMA journal_size_limit=0;
+            PRAGMA wal_autocheckpoint=64;",
+        )?;
+        Ok(db)
     }
 
     fn resolve(&self, raw: &str, prefix: &str, entry: &Entry) -> Option<String> {
@@ -573,7 +678,7 @@ impl Memory {
                 false,
                 "",
             );
-            return self.save();
+            return self.save(None);
         }
         if !valid(&raw, &text)
             || !parts
@@ -597,7 +702,7 @@ impl Memory {
                             return true;
                         }
                         self.bump(k, found.value.clone(), 0.2, false, r);
-                        return self.save();
+                        return self.save(None);
                     }
                 }
             }
@@ -705,7 +810,7 @@ impl Memory {
                 }
             }
         }
-        self.save()
+        self.save(None)
     }
 
     pub fn forget(&mut self, raw: &str, text: &str, prefix: &str, hint: &str) -> bool {
@@ -763,22 +868,7 @@ impl Memory {
                 }
             }
         }
-        let changed = self.save();
-        if self.legacy.get(raw).is_some_and(|v| v == text) {
-            let path = self.path.join(FILES[0]);
-            self.legacy.remove(raw);
-            let removed = if self.legacy.is_empty() {
-                fs::remove_file(path).is_ok()
-            } else {
-                tempfile::NamedTempFile::new_in(&self.path).is_ok_and(|file| {
-                    serde_json::to_writer(&file, &self.legacy).is_ok() && file.persist(path).is_ok()
-                })
-            };
-            self.stamp = None;
-            self.reload();
-            return changed || removed;
-        }
-        changed
+        self.save(Some((raw, text)))
     }
 
     pub fn adapt(&self, raw: &str, reading: &Reading, prefix: &str) -> Option<(String, String)> {

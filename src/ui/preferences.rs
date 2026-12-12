@@ -165,7 +165,7 @@ fn memory(group: &adw::PreferencesGroup, ui: &Ui) {
             }
             let count = keyboard::learned_count();
             all.set_title(&format!("键盘学习  ·  {count} 条"));
-            clear.set_sensitive(count > 0 || !learned.is_empty());
+            clear.set_sensitive(count > 0 || !learned.is_empty() || keyboard::pending_checkpoint());
             for (from, to) in learned {
                 let r = row(&format!("{from}  →  {to}"), "");
                 let remove = button("忘记", "flat");

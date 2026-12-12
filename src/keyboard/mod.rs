@@ -7,6 +7,7 @@ mod spelling;
 
 pub use crate::text::terms::TECH;
 pub use editing::{View, abbreviate, candidate_index};
+pub(crate) use learning::pending_checkpoint;
 pub use learning::{clear_learning, learned_count};
 pub use spelling::prepare;
 
