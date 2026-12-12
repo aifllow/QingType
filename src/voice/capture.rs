@@ -1,4 +1,4 @@
-use super::{Message, RATE, Session};
+use super::{Message, RATE, Session, Settings};
 use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Cursor, Read, Write},
@@ -157,6 +157,16 @@ pub(super) fn record(input: Input, session: &mut Session) -> io::Result<String> 
     unreachable!()
 }
 
+fn correction(prefs: &Settings, retry: bool) -> Option<&str> {
+    if prefs.voice_direct || prefs.style != "smart" {
+        None
+    } else if retry {
+        Some("sense")
+    } else {
+        Some(&prefs.asr)
+    }
+}
+
 fn connect(session: &Session, retry: bool) -> io::Result<(Process, UnixStream)> {
     let prefs = &session.prefs;
     let (mut client, child) = UnixStream::pair()?;
@@ -168,13 +178,9 @@ fn connect(session: &Session, retry: bool) -> io::Result<(Process, UnixStream)> 
             .stdin(OwnedFd::from(child.try_clone()?))
             .stdout(OwnedFd::from(child)),
     )?;
-    let model = if retry || prefs.voice_direct {
-        "sense"
-    } else {
-        &prefs.asr
-    };
+    let model = correction(prefs, retry);
     let mut hints = String::new();
-    if model != "sense" && prefs.style == "smart" {
+    if model.is_some_and(|name| name != "sense") {
         for word in prefs.glossary.values().take(8) {
             if hints.len() + word.name.len() >= 128 || word.name.contains('\0') {
                 continue;
@@ -345,6 +351,22 @@ impl Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_smart_previews_use_correction() {
+        let mut prefs = Settings {
+            asr: "qwen06".into(),
+            ..Default::default()
+        };
+        assert_eq!(correction(&prefs, false), Some("qwen06"));
+        assert_eq!(correction(&prefs, true), Some("sense"));
+        for (style, direct) in [("raw", false), ("clean", false), ("smart", true)] {
+            prefs.style = style.into();
+            prefs.voice_direct = direct;
+            assert_eq!(correction(&prefs, false), None);
+            assert_eq!(correction(&prefs, true), None);
+        }
+    }
 
     #[test]
     fn replay_starts_after_the_last_acknowledged_boundary() {

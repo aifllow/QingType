@@ -2,7 +2,7 @@ mod quality;
 
 use qingyan::{
     config::{self, Settings},
-    keyboard::{Composer, PAGE, abbreviate},
+    keyboard::{Composer, PAGE, abbreviate, learned_count},
     text, voice,
 };
 use quality::{Result, percentile, rate};
@@ -51,7 +51,10 @@ fn main() -> Result {
         let data = tmp.path().join("qingyan");
         fs::create_dir(&data)?;
         for file in ["runtime", "spelling.json"] {
-            if args.first().is_some_and(|s| s == "--packs") {
+            if matches!(
+                args.first().map(String::as_str),
+                Some("--packs" | "--learn")
+            ) {
                 break;
             }
             let path = config::data().join(file);
@@ -75,14 +78,52 @@ fn main() -> Result {
     assert_eq!(config::data(), Path::new(&root).join("qingyan"));
     quality::load_lexicon()?;
     match args.as_slice() {
+        [flag] if flag == "--learn" => learning(),
         [flag, dir] if flag == "--packs" => packs(Path::new(dir)),
         [] => {
             keyboard()?;
             quality::score(None, "sense")
         }
         [flag, file, model] if flag == "--audio" => quality::score(Some(Path::new(file)), model),
-        _ => Err("用法　typing [--audio 清单.tsv sense|qwen06|qwen17]".into()),
+        _ => Err(
+            "用法　typing [--learn | --packs 目录 | --audio 清单.tsv sense|qwen06|qwen17]".into(),
+        ),
     }
+}
+
+fn learning() -> Result {
+    let open = || {
+        Composer::new(Settings {
+            learn: true,
+            semantic: false,
+            ..Default::default()
+        })
+    };
+    assert_eq!(learned_count(), 0);
+    let mut c = open()?;
+    let mut elapsed = Vec::new();
+    for _ in 0..64 {
+        let pos = rank(&mut c, "shijian", "事件").expect("缺少候选");
+        let start = Instant::now();
+        let chosen = c.select(pos);
+        elapsed.push(start.elapsed().as_nanos());
+        assert_eq!(chosen.as_deref(), Some("事件"));
+    }
+    drop(c);
+    assert!(learned_count() > 0);
+    let mut c = open()?;
+    assert_eq!(rank(&mut c, "shijian", "事件"), Some(0));
+    assert!(c.personalized);
+    elapsed.sort_unstable();
+    let p = |n| percentile(&elapsed, n);
+    println!(
+        "个人选词 64 次　P50 {:.3} ms　P95 {:.3} ms　P99 {:.3} ms",
+        p(50),
+        p(95),
+        p(99)
+    );
+    assert!(p(95) <= 20. && p(99) <= 40., "个人选词延迟超限");
+    Ok(())
 }
 
 fn keyboard() -> Result {
@@ -173,11 +214,36 @@ fn keyboard() -> Result {
     }
     assert!(total > 0);
     assert_eq!(passed, total);
-    let phrases = include_str!("phrases.tsv");
+    let limits = if c.semantic_ready() {
+        (80, 83)
+    } else {
+        (69, 79)
+    };
+    sentences(&mut c, "日常与办公", include_str!("phrases.tsv"), limits);
+    sentences(
+        &mut c,
+        "独立短句",
+        include_str!("quality/short.tsv"),
+        (22, 24),
+    );
+    let lexicon = text::lexicon::current();
+    let phrases = lexicon.phrases();
+    for (keys, target) in phrases {
+        assert_eq!(
+            rank(&mut c, keys, target),
+            Some(0),
+            "{keys} 首选应为 {target}"
+        );
+    }
+    println!("公共词库　首选命中 {} 条", phrases.len());
+    Ok(())
+}
+
+fn sentences(c: &mut Composer, label: &str, phrases: &str, (first, five): (usize, usize)) {
     let mut hits = [0; PAGE];
     for row in phrases.lines() {
         let (keys, target) = row.split_once('\t').unwrap();
-        let rank = rank(&mut c, keys, target);
+        let rank = rank(c, keys, target);
         if let Some(i) = rank {
             hits[i] += 1;
         }
@@ -192,30 +258,11 @@ fn keyboard() -> Result {
     let count = phrases.lines().count();
     let top_five = hits.iter().sum();
     println!(
-        "日常与办公　首选 {}　前五 {}",
+        "{label}　首选 {}　前五 {}",
         rate(hits[0], count),
         rate(top_five, count)
     );
-    let (first, five) = if c.semantic_ready() {
-        (76, 83)
-    } else {
-        (69, 79)
-    };
-    assert!(
-        count > 0 && hits[0] * 87 >= first * count && top_five * 87 >= five * count,
-        "短句命中率下降"
-    );
-    let lexicon = text::lexicon::current();
-    let phrases = lexicon.phrases();
-    for (keys, target) in phrases {
-        assert_eq!(
-            rank(&mut c, keys, target),
-            Some(0),
-            "{keys} 首选应为 {target}"
-        );
-    }
-    println!("公共词库　首选命中 {} 条", phrases.len());
-    Ok(())
+    assert!(hits[0] >= first && top_five >= five, "{label}命中率下降");
 }
 
 fn rank(c: &mut Composer, keys: &str, target: &str) -> Option<usize> {

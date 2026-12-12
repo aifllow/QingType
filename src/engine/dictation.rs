@@ -33,6 +33,9 @@ pub(super) struct Job {
     drawn: Option<Instant>,
 }
 impl Job {
+    pub(super) fn needs_poll(&self) -> bool {
+        self.phase != Phase::Preview || self.busy || self.test
+    }
     fn new(stream: Recording, test: bool, direct: bool) -> Self {
         Self {
             stream,

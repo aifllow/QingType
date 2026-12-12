@@ -255,7 +255,7 @@ pub fn worker() -> io::Result<()> {
     let mut source = io::stdin().lock();
     let mut header = String::new();
     source.read_line(&mut header)?;
-    let (model, hints): (String, String) = serde_json::from_str(&header)?;
+    let (model, hints) = serde_json::from_str(&header)?;
     let loader = thread::spawn(|| offline("sense", String::new()));
     let (online, vad) = online()?;
     run(source, &online, &vad, None, Some(loader), model, hints)
@@ -277,7 +277,7 @@ pub fn transcribe(paths: impl Iterator<Item = String>) -> io::Result<()> {
             &vad,
             Some(&model),
             None,
-            "sense".into(),
+            Some("sense".into()),
             String::new(),
         )?;
     }
@@ -290,11 +290,13 @@ fn run(
     vad: &Vad,
     loaded: Option<&Offline>,
     mut loader: Option<thread::JoinHandle<Option<Offline>>>,
-    model: String,
+    model: Option<String>,
     hints: String,
 ) -> io::Result<()> {
-    let mut optional = (matches!(model.as_str(), "qwen06" | "qwen17") && available(&model))
-        .then_some((model, hints));
+    let smart = model.is_some();
+    let mut optional = model
+        .filter(|m| matches!(m.as_str(), "qwen06" | "qwen17") && available(m))
+        .map(|m| (m, hints));
     let mut review = None;
     let mut offline = None;
     let mut phrase = Phrase::default();
@@ -344,7 +346,7 @@ fn run(
         if boundary && phrase.stream.is_some() {
             let mut part = loaded
                 .or(offline.as_ref())
-                .and_then(|asr| evidence::correct(asr, &phrase.audio))
+                .and_then(|asr| evidence::correct(asr, &phrase.audio, smart))
                 .unwrap_or_else(|| Segment {
                     raw: phrase.live.clone(),
                     prepared: phrase.live.clone(),

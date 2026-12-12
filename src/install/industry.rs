@@ -1,4 +1,5 @@
 use super::{lexicon::ROOT, reminder, update};
+use crate::text::table::Table;
 use crate::{
     config::{self, Settings},
     text::lexicon::{MAX_BYTES, Source, Supplement, valid_supplement},
@@ -84,7 +85,7 @@ impl Item {
         format!("{}/{}.json", self.id, self.version)
     }
 
-    fn decode(&self, bytes: &[u8]) -> Result<Supplement> {
+    fn decode(&self, bytes: &[u8]) -> Result<Table> {
         let digest =
             glib::compute_checksum_for_data(glib::ChecksumType::Sha256, bytes).ok_or(INVALID)?;
         if bytes.len() != self.size || !digest.eq_ignore_ascii_case(&self.sha256) {
@@ -99,7 +100,12 @@ impl Item {
         {
             return Err(INVALID.into());
         }
-        Ok(pack.supplement)
+        let mut words = Table::default();
+        for (code, (word, weight)) in pack.supplement {
+            words.push(&code, &word, weight);
+        }
+        words.index();
+        Ok(words)
     }
 }
 
@@ -146,7 +152,7 @@ pub(crate) fn list() -> Result<Vec<(Item, Option<Local>)>> {
     Ok(rows)
 }
 
-fn persist(packs: &Installed, ready: Option<(String, Supplement)>) -> Result<()> {
+fn persist(packs: &Installed, ready: Option<(String, Table)>) -> Result<()> {
     config::write(&state(), packs).map_err(|_| "无法保存行业词库")?;
     let mut cache = CACHE.lock().unwrap();
     if cache.checked.is_some() {
@@ -283,7 +289,7 @@ fn stamp() -> Option<Stamp> {
         .map(|m| (m.ino(), m.mtime(), m.mtime_nsec()))
 }
 
-type Packs = BTreeMap<String, Supplement>;
+type Packs = BTreeMap<String, Table>;
 #[derive(Default)]
 struct Cache {
     checked: Option<Instant>,
@@ -358,9 +364,9 @@ pub fn lookup(code: &str) -> Vec<(String, u8)> {
     let mut result = Vec::new();
     for (name, w) in cache.words.values().filter_map(|set| set.get(code)) {
         if let Some((_, score)) = result.iter_mut().find(|(word, _)| word == name) {
-            *score = (*w).max(*score);
+            *score = w.max(*score);
         } else {
-            result.push((name.clone(), *w));
+            result.push((name.to_owned(), w));
         }
     }
     result.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));

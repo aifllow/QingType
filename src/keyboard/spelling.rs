@@ -35,7 +35,7 @@ static NEAR: LazyLock<[[bool; 26]; 26]> = LazyLock::new(|| {
 #[derive(Default)]
 struct Table {
     cost: HashMap<Rc<str>, f64>,
-    deleted: HashMap<String, Vec<Rc<str>>>,
+    deleted: crate::text::table::Table,
     unfinished: HashSet<String>,
     limit: usize,
 }
@@ -44,7 +44,6 @@ impl Table {
     fn new(words: HashMap<String, (u32, usize)>) -> Self {
         let mut table = Table {
             cost: HashMap::with_capacity(words.len()),
-            deleted: HashMap::with_capacity(words.len() * 4),
             ..Table::default()
         };
         for (code, (freq, size)) in words {
@@ -62,12 +61,13 @@ impl Table {
                         continue;
                     }
                     let short = code[..i].to_owned() + &code[i + 1..];
-                    table.deleted.entry(short).or_default().push(code.clone());
+                    table.deleted.push(&short, &code, 0);
                 }
                 3.1 - log.min(12.) * 0.20
             };
             table.cost.insert(code, cost);
         }
+        table.deleted.index();
         table
     }
 
@@ -95,17 +95,15 @@ impl Table {
     }
 
     fn repairs(&self, token: &str, mut offer: impl FnMut(&str, f64)) {
-        if let Some(keys) = self.deleted.get(token) {
-            for key in keys {
-                offer(
-                    key,
-                    if key.starts_with(token) || key.ends_with(token) {
-                        1.65
-                    } else {
-                        0.8
-                    },
-                );
-            }
+        for key in self.deleted.values(token) {
+            offer(
+                key,
+                if key.starts_with(token) || key.ends_with(token) {
+                    1.65
+                } else {
+                    0.8
+                },
+            );
         }
         let mut short = String::with_capacity(token.len());
         for (i, ch) in token.bytes().enumerate() {
@@ -115,22 +113,20 @@ impl Table {
             if i > 0 && ch == token.as_bytes()[i - 1] && self.cost.contains_key(short.as_str()) {
                 offer(&short, 0.12);
             }
-            if let Some(keys) = self.deleted.get(&short) {
-                for key in keys {
-                    let other = key.as_bytes()[i];
-                    if NEAR[(ch - b'a') as usize][(other - b'a') as usize]
-                        && key[..i] == token[..i]
-                        && key[i + 1..] == token[i + 1..]
-                    {
-                        offer(
-                            key,
-                            match i {
-                                0 => 1.8,
-                                1 => 0.95,
-                                _ => 0.7,
-                            },
-                        );
-                    }
+            for key in self.deleted.values(&short) {
+                let other = key.as_bytes()[i];
+                if NEAR[(ch - b'a') as usize][(other - b'a') as usize]
+                    && key[..i] == token[..i]
+                    && key[i + 1..] == token[i + 1..]
+                {
+                    offer(
+                        key,
+                        match i {
+                            0 => 1.8,
+                            1 => 0.95,
+                            _ => 0.7,
+                        },
+                    );
                 }
             }
             if i > 0 && ch != token.as_bytes()[i - 1] {
@@ -260,6 +256,21 @@ impl Spelling {
             }
         }
         candidates.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let decode = |decoder: &mut Decoder, keys: String, mode, promote| {
+            let ranker = model.filter(|_| promote);
+            let mut r = decoder.lookup(&keys, mode, if ranker.is_some() { 6 } else { 1 }, true)?;
+            let count = r.hint.split_whitespace().count();
+            if !han(&r.choices[0].text) || r.choices[0].text.chars().count() != count {
+                return None;
+            }
+            if let Some(model) = ranker {
+                model.promote(prefix, &mut r.choices, count);
+            }
+            let mut item = r.choices.remove(0);
+            item.corrected = keys;
+            item.span = super::Span::All;
+            Some((item, promote))
+        };
         if exact > 4. && (9..=32).contains(&n) {
             let mut ceiling = candidates.first().map_or(exact, |c| c.0.min(exact));
             let mut split = None;
@@ -287,15 +298,10 @@ impl Spelling {
                     sounds.push(hint.replace(' ', "'"));
                 }
                 if sounds.len() == 2 {
-                    let keys = sounds.join("'");
-                    let mut r = decoder.lookup(&keys, Mode::Full, 1, true)?;
-                    let mut item = r.choices.remove(0);
-                    if item.text.chars().count() != r.hint.split_whitespace().count() {
-                        return None;
-                    }
-                    item.corrected = keys;
-                    item.span = super::Span::All;
-                    return Some((item, false));
+                    let promote = model.is_some()
+                        && ceiling + 2.0 < exact
+                        && ceiling - 2.5 <= 0.45 * n as f64;
+                    return decode(decoder, sounds.join("'"), Mode::Full, promote);
                 }
             }
         }
@@ -304,38 +310,26 @@ impl Spelling {
         if score > 0.95 * n as f64 {
             return None;
         }
-        let mut r = decoder.lookup(keys, *mode, if model.is_some() { 6 } else { 1 }, true)?;
-        let count = r.hint.split_whitespace().count();
-        if !han(&r.choices[0].text) || r.choices[0].text.chars().count() != count {
-            return None;
-        }
         let margin = candidates.get(1).map_or(INF, |c| c.0 - score);
         let mut promote = partial
             && n >= 5
             && !keys.starts_with(raw)
             && score <= 3f64.max(n as f64 * 0.45)
             && margin > 1.;
-        if !partial
-            && n >= 12
-            && keys.len() == n
-            && exact - score > 7.
-            && score < 0.27 * n as f64
-            && margin > 2.
-        {
-            let edits: Vec<_> = raw
+        if !partial && n >= 12 && exact - score > 4. && score < 0.4 * n as f64 && margin > 2. {
+            let i = raw
                 .bytes()
                 .zip(keys.bytes())
-                .enumerate()
-                .filter(|(_, (a, b))| a != b)
-                .collect();
-            promote = matches!(&edits[..],[(i,(a,b)),(j,(c,d))] if *j==i+1 && a==d && b==c);
+                .take_while(|(a, b)| a == b)
+                .count();
+            let a = &raw.as_bytes()[i..];
+            let b = &keys.as_bytes()[i..];
+            promote = match (a, b) {
+                ([x, y, rest @ ..], [p, q, tail @ ..]) if x == q && y == p && rest == tail => true,
+                ([x, rest @ ..], _) if i > 0 && raw.as_bytes()[i - 1] == *x && rest == b => true,
+                _ => false,
+            };
         }
-        if promote && let Some(model) = model {
-            model.promote(prefix, &mut r.choices, count);
-        }
-        let mut item = r.choices.remove(0);
-        item.corrected = keys.clone();
-        item.span = super::Span::All;
-        Some((item, promote))
+        decode(decoder, keys.clone(), *mode, promote)
     }
 }

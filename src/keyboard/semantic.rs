@@ -1,9 +1,9 @@
-use super::{Choice, Span, protected, tail};
+use super::{Choice, protected, tail};
 use rmpv::{
     Value, ValueRef,
     decode::{read_value, read_value_ref},
 };
-use std::{collections::HashMap, fs, io::BufReader, path::Path};
+use std::{cell::RefCell, collections::HashMap, fs, io::BufReader, path::Path};
 
 const D: usize = 256;
 const HEAD: usize = 64;
@@ -36,6 +36,30 @@ fn gelu(values: &mut [f32]) {
     }
 }
 
+const TILE: usize = 16;
+
+fn fast_dense() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("fma")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+fn pack(weights: &[f32], width: usize) -> Vec<f32> {
+    assert_eq!(width % TILE, 0);
+    let mut packed = Vec::with_capacity(weights.len());
+    for j in (0..width).step_by(TILE) {
+        for row in weights.chunks_exact(width) {
+            packed.extend_from_slice(&row[j..j + TILE]);
+        }
+    }
+    packed
+}
+
 struct Dense {
     kernel: Vec<f32>,
     bias: Vec<f32>,
@@ -43,10 +67,41 @@ struct Dense {
 
 impl Dense {
     fn load(node: &Value, input: usize, output: usize) -> Option<Self> {
+        let mut kernel = tensor(&node["kernel"], input * output)?;
+        if fast_dense() {
+            kernel = pack(&kernel, output);
+        }
         Some(Self {
-            kernel: tensor(&node["kernel"], input * output)?,
+            kernel,
             bias: tensor(&node["bias"], output)?,
         })
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "fma")]
+    fn project<const M: usize>(&self, x: &[f32], y: &mut [f32]) {
+        let n = self.bias.len();
+        let k = self.kernel.len() / n;
+        let m = x.len() / k;
+        for (j, tile) in self.kernel.chunks_exact(k * TILE).enumerate() {
+            for i in (0..m).step_by(M) {
+                let rows: [_; M] = std::array::from_fn(|p| &x[(i + p).min(m - 1) * k..]);
+                let mut sums = [[0f32; TILE]; M];
+                for (t, weights) in tile.as_chunks::<TILE>().0.iter().enumerate() {
+                    for (sum, row) in sums.iter_mut().zip(rows) {
+                        for (a, w) in sum.iter_mut().zip(weights) {
+                            *a = row[t].mul_add(*w, *a);
+                        }
+                    }
+                }
+                for (p, sum) in sums.iter().take(m - i).enumerate() {
+                    let dst = &mut y[(i + p) * n + j * TILE..][..TILE];
+                    for (value, delta) in dst.iter_mut().zip(sum) {
+                        *value += delta;
+                    }
+                }
+            }
+        }
     }
 
     fn apply(&self, x: &[f32]) -> Vec<f32> {
@@ -54,6 +109,18 @@ impl Dense {
         let k = self.kernel.len() / n;
         let m = x.len() / k;
         let mut y = self.bias.repeat(m);
+        #[cfg(target_arch = "x86_64")]
+        if fast_dense() {
+            // The same runtime check selects this kernel layout at load time.
+            unsafe {
+                if m <= 2 {
+                    self.project::<2>(x, &mut y)
+                } else {
+                    self.project::<6>(x, &mut y)
+                }
+            }
+            return y;
+        }
         // Both tensors are contiguous row-major, with dimensions checked at load.
         unsafe {
             matrixmultiply::sgemm(
@@ -195,6 +262,7 @@ impl Layer {
 }
 
 pub(super) struct Model {
+    predictions: RefCell<HashMap<Vec<usize>, Vec<f32>>>,
     ids: HashMap<String, usize>,
     word: Vec<f32>,
     position: Vec<f32>,
@@ -228,6 +296,7 @@ impl Model {
             *p += segment[i % D];
         }
         Some(Self {
+            predictions: RefCell::default(),
             ids,
             position,
             word: tensor(&embed["word_embeddings"]["embedding"], VOCAB * D)?,
@@ -239,6 +308,10 @@ impl Model {
             head: Norm::load(&cls["transform"])?,
             bias: tensor(&cls["bias"], VOCAB)?,
         })
+    }
+
+    pub fn clear(&self) {
+        self.predictions.borrow_mut().clear();
     }
 
     fn scores(&self, prefix: &str, choices: &[Choice], positions: &[usize]) -> Option<Vec<f32>> {
@@ -266,29 +339,13 @@ impl Model {
             tokens[i] = *self.ids.get("[MASK]")?;
         }
         let word = |i: usize| &self.word[i * D..(i + 1) * D];
-        let mut x = Vec::with_capacity(tokens.len() * D);
-        for (i, t) in tokens.into_iter().enumerate() {
-            x.extend(
-                word(t)
-                    .iter()
-                    .zip(&self.position[i * D..])
-                    .map(|(a, b)| a + b),
-            );
+        let mut predictions = self.predictions.borrow_mut();
+        if predictions.len() >= 64 {
+            predictions.clear();
         }
-        self.norm.apply(&mut x);
-        for (i, layer) in self.layers.iter().enumerate() {
-            layer.run(
-                &mut x,
-                if i + 1 == self.layers.len() {
-                    &mask
-                } else {
-                    &[]
-                },
-            );
-        }
-        let mut y = self.transform.apply(&x);
-        gelu(&mut y);
-        self.head.apply(&mut y);
+        let y = predictions
+            .entry(tokens)
+            .or_insert_with_key(|tokens| self.predict(tokens, &mask));
         choices
             .iter()
             .map(|item| {
@@ -302,6 +359,34 @@ impl Model {
             .collect()
     }
 
+    fn predict(&self, tokens: &[usize], mask: &[usize]) -> Vec<f32> {
+        let word = |i: usize| &self.word[i * D..(i + 1) * D];
+        let mut x = Vec::with_capacity(tokens.len() * D);
+        for (i, t) in tokens.iter().copied().enumerate() {
+            x.extend(
+                word(t)
+                    .iter()
+                    .zip(&self.position[i * D..])
+                    .map(|(a, b)| a + b),
+            );
+        }
+        self.norm.apply(&mut x);
+        for (i, layer) in self.layers.iter().enumerate() {
+            layer.run(
+                &mut x,
+                if i + 1 == self.layers.len() {
+                    mask
+                } else {
+                    &[]
+                },
+            );
+        }
+        let mut y = self.transform.apply(&x);
+        gelu(&mut y);
+        self.head.apply(&mut y);
+        y
+    }
+
     pub fn promote(&self, prefix: &str, choices: &mut Vec<Choice>, n: usize) {
         if !(2..=96).contains(&n)
             || n + prefix.chars().count() < 4
@@ -312,17 +397,35 @@ impl Model {
         let base = &choices[0];
         let mut variants = vec![];
         if (4..=9).contains(&n) {
-            for item in choices.iter().skip(1).take(5) {
-                if item.text.chars().count() == 2
-                    && item
-                        .text
-                        .chars()
-                        .zip(base.text.chars())
-                        .any(|(a, b)| a == b)
-                {
-                    let text = item.text.clone() + tail(&base.text, n - 2);
-                    if !choices.iter().take(6).any(|c| c.text == text) {
-                        variants.push(Choice::native(text, item.mode, Span::All));
+            let alternatives = &choices[1..choices.len().min(6)];
+            for (index, item) in alternatives.iter().enumerate() {
+                let mut offer = |text: String| {
+                    if !choices
+                        .iter()
+                        .take(6)
+                        .chain(&variants)
+                        .any(|c| c.text == text)
+                    {
+                        variants.push(Choice::new(text, item.mode));
+                    }
+                };
+                let len = item.text.chars().count();
+                let pairs = base.text.chars().zip(item.text.chars());
+                if len == 2 && pairs.clone().any(|(a, b)| a == b) {
+                    offer(item.text.clone() + tail(&base.text, n - 2));
+                } else if len == n && item.mode == base.mode {
+                    for (pos, (a, b)) in pairs.enumerate() {
+                        if a != b
+                            && alternatives[index + 1..].iter().any(|other| {
+                                other.mode == base.mode
+                                    && other.text.chars().count() == n
+                                    && other.text.chars().nth(pos) == Some(b)
+                            })
+                        {
+                            let mut chars: Vec<_> = base.text.chars().collect();
+                            chars[pos] = b;
+                            offer(chars.into_iter().collect());
+                        }
                     }
                 }
             }
@@ -369,7 +472,7 @@ impl Model {
                     && scores
                         .iter()
                         .enumerate()
-                        .all(|(j, s)| i == j || score - s >= 1.85);
+                        .all(|(j, s)| i == j || score - s >= 1.6);
             if strong && gain > best && gain >= if single { 1.85 } else { 3.5 } {
                 best = gain;
                 winner = Some(group[i].clone());
@@ -381,6 +484,38 @@ impl Model {
         if let Some(top) = winner {
             choices.retain(|item| item.text != top.text);
             choices.insert(0, top);
+        }
+    }
+}
+
+#[test]
+fn projection_handles_partial_tiles_and_bias() {
+    let width = TILE * 2;
+    let k = 64;
+    let weights: Vec<_> = (0..k * width)
+        .map(|i| ((i % 17) as f32 - 8.) / 17.)
+        .collect();
+    let layer = Dense {
+        kernel: if fast_dense() {
+            pack(&weights, width)
+        } else {
+            weights.clone()
+        },
+        bias: vec![0.5; width],
+    };
+    for m in [1, 2, 3, 6, 11, 17, 32] {
+        let input: Vec<_> = (0..m * k).map(|i| ((i % 23) as f32 - 11.) / 23.).collect();
+        let values = layer.apply(&input);
+        for (i, row) in input.chunks_exact(k).enumerate() {
+            for j in 0..width {
+                let expected = row
+                    .iter()
+                    .zip(weights.chunks_exact(width))
+                    .map(|(x, w)| x * w[j])
+                    .sum::<f32>()
+                    + 0.5;
+                assert!((values[i * width + j] - expected).abs() < 1e-5);
+            }
         }
     }
 }

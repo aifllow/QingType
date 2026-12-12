@@ -1,15 +1,11 @@
-use super::{head, rx, tail};
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    sync::LazyLock,
-};
+use super::{head, rx, table::Table, tail};
+use std::{collections::HashMap, fs, sync::LazyLock};
 
 #[derive(Default)]
 pub(crate) struct English {
-    pub words: HashSet<String>,
-    pub names: HashSet<String>,
-    pub acronyms: HashSet<String>,
+    pub words: Table,
+    pub names: Table,
+    pub acronyms: Table,
 }
 
 pub(crate) static ENGLISH: LazyLock<English> = LazyLock::new(|| {
@@ -17,18 +13,21 @@ pub(crate) static ENGLISH: LazyLock<English> = LazyLock::new(|| {
     let words = fs::read_to_string("/usr/share/dict/american-english").unwrap_or_default();
     for word in words
         .lines()
-        .filter(|s| s.len() >= 3 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+        .filter(|s| (3..=255).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic()))
     {
         if word.bytes().all(|c| c.is_ascii_uppercase()) {
-            dict.acronyms.insert(word.to_ascii_lowercase());
+            dict.acronyms.push(&word.to_ascii_lowercase(), "", 0);
         } else if word.len() >= 4 {
             if word.bytes().all(|c| c.is_ascii_lowercase()) {
-                dict.words.insert(word.to_owned());
+                dict.words.push(word, "", 0);
             } else if word.as_bytes()[0].is_ascii_uppercase() {
-                dict.names.insert(word.to_ascii_lowercase());
+                dict.names.push(&word.to_ascii_lowercase(), "", 0);
             }
         }
     }
+    dict.acronyms.index();
+    dict.names.index();
+    dict.words.index();
     dict
 });
 
@@ -108,6 +107,16 @@ pub(crate) fn protected_edge(text: &str, before: &str, after: &str) -> bool {
 }
 
 fn literal_parts(left: &str, right: &str) -> bool {
+    if super::sensitive(tail(left, 48))
+        || super::sensitive(
+            right
+                .split(['，', '。', '！', '？', ',', ';', '；'])
+                .next()
+                .unwrap(),
+        )
+    {
+        return true;
+    }
     let quoted = left.matches('`').count() % 2 == 1
         || left.rsplit('\n').next().unwrap().matches('"').count() % 2 == 1
         || left
@@ -158,7 +167,7 @@ pub(super) fn similarity(word: &str, name: &str) -> u8 {
     2 * u8::from(one_edit(&a, &b)) + u8::from(sounds_alike)
 }
 
-pub(super) fn one_edit(a: &str, b: &str) -> bool {
+pub(crate) fn one_edit(a: &str, b: &str) -> bool {
     if a.len().abs_diff(b.len()) > 1 {
         return false;
     }

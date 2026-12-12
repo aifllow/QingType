@@ -6,6 +6,9 @@ use crate::text::{
 use sherpa_onnx::OfflineRecognizer;
 use similar::{Algorithm, DiffTag, capture_diff_slices, get_diff_ratio};
 
+#[path = "consensus.rs"]
+mod consensus;
+
 const NUM: &str = "零〇一二三四五六七八九十百千万亿两幺";
 const DOUBLE: &str = "爸妈爷奶姥叔姑姨哥姐弟妹宝娃家人各个次年月日常刚明白清楚确实真切仔细安静轻快慢渐远近高兴开心干净大小谢拜哈嘿呵嘻嗯啊好行等稍悄处看听想说讲试问读写走忙玩聊改笑转谈";
 
@@ -212,19 +215,23 @@ impl Segment {
     pub(super) fn candidates(
         &mut self,
         prefs: &crate::config::Settings,
+        baseline: impl FnOnce(&str),
     ) -> Vec<crate::text::rank::Decision> {
         crate::text::with_reserved(prefs, |reserved| {
             self.prepared = vocabulary(&self.prepared, &self.alternate, &self.local, reserved);
-            lexicon::current().decisions(
-                &self.prepared,
-                [&self.alternate, &self.local, &self.live],
-                reserved,
-            )
+            baseline(&self.prepared);
+            let readings = [
+                self.alternate.as_str(),
+                self.local.as_str(),
+                self.live.as_str(),
+            ];
+            consensus::restore(&mut self.prepared, readings, reserved);
+            lexicon::current().decisions(&self.prepared, readings, reserved)
         })
     }
 
     pub(super) fn prepare(&mut self, prefs: &crate::config::Settings) {
-        let choices = self.candidates(prefs);
+        let choices = self.candidates(prefs, |_| {});
         if let Some(model) = &lexicon::current().model {
             model.rewrite(&mut self.prepared, &choices);
         }
@@ -233,11 +240,17 @@ impl Segment {
     }
 }
 
-pub(super) fn correct(model: &OfflineRecognizer, samples: &[f32]) -> Option<Segment> {
+pub(super) fn correct(model: &OfflineRecognizer, samples: &[f32], smart: bool) -> Option<Segment> {
     let first = decode(model, samples, Some(RATE))?;
     let raw = first.text;
     if raw.is_empty() {
         return None;
+    }
+    if !smart {
+        return Some(Segment {
+            raw,
+            ..Segment::default()
+        });
     }
     let times = first.timestamps.as_deref().unwrap_or(&[]);
     let mut draft = punctuation::pauses(&raw, &first.tokens, times);

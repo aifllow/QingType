@@ -31,11 +31,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.5.0](https://github.com/aifllow/QingType/releases/download/v1.5.0/qingtype_1.5.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.5.0/qingtype_1.5.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.6.0](https://github.com/aifllow/QingType/releases/download/v1.6.0/qingtype_1.6.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.6.0/qingtype_1.6.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.5.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.5.0_amd64.deb
+   sha256sum -c qingtype_1.6.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.6.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」，在桌面顶栏切换输入源。若没看到，注销后重新登录。

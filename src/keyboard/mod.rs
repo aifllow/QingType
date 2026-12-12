@@ -222,6 +222,9 @@ impl Composer {
 
     pub fn clear(&mut self) {
         self.decoder.clear();
+        if let Some(model) = &self.model {
+            model.clear();
+        }
         self.keys.clear();
         self.hint.clear();
         self.learn_hint.clear();
@@ -244,6 +247,9 @@ impl Composer {
 
     pub fn break_context(&mut self) {
         self.memory.break_context();
+        if let Some(model) = &self.model {
+            model.clear();
+        }
         self.context = Context::default();
         // Modifier keys may interrupt a live composition. Its privacy flags last until clear().
     }
