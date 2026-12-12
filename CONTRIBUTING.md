@@ -6,6 +6,8 @@
 
 先看看[已有讨论](https://github.com/aifllow/QingType/issues)。遇到同一个问题，可以直接补充例子。也可以[反馈新问题](https://github.com/aifllow/QingType/issues/new?template=bug.yml)或[提个建议](https://github.com/aifllow/QingType/issues/new?template=feature.yml)。
 
+涉及输入内容或录音外泄的问题，请[私下报告](SECURITY.md)。
+
 请用虚构的例句重现问题。选词不准时，写清按键顺序、实际首选和想打的词。听写有误时，写下例句和识别结果。别上传个人词库、录音或完整配置。
 
 ## 提交改动

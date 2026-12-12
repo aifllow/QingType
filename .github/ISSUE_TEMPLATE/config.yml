@@ -1,0 +1,4 @@
+contact_links:
+  - name: 私下报告安全问题
+    url: https://github.com/aifllow/QingType/security/advisories/new
+    about: 如果输入内容、词库或录音可能外泄，请通过这个入口联系维护者。

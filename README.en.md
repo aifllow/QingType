@@ -30,7 +30,7 @@ Open **轻言 · QingType**, click **启用轻言** and pick QingType in the top
 | Enter while composing | Insert the letters as typed |
 | Esc | Discard the pending text |
 
-For dictation, open **组件**, select **离线听写** (about 419 MiB), review the terms and download. Hold F8 to speak, release to preview and press Space to insert. [Watch the voice indicator](docs/media/hud.mp4).
+For dictation, open **组件**, select **离线听写** (about 419 MiB), review the terms and download. Switch to another input source and back to QingType. Focus a text field and hold F8 to speak, release to preview and press Space to insert. [Watch the voice indicator](docs/media/hud.mp4).
 
 Typing, speech recognition and editing run locally. Ordinary dictation does not save audio files. Confirmed test recordings are kept locally, up to five at a time, and removed at the next cleanup after 24 hours. Please report issues using invented examples.
 
