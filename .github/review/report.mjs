@@ -67,14 +67,22 @@ export function changes(ref) {
   if (previous.some(old => !current.some(p => p.id === old.id))) throw Error('缺少历史词包')
   const tables = [], details = [], risks = []
   const totals = fields.map(() => 0)
-  let locks = 0
+  const sources = new Set()
   for (const pack of current) {
     const old = previous.find(p => p.id === pack.id)
     if (old?.sha256 === pack.sha256) continue
     if (old && pack.version <= old.version) throw Error('词包版本没有递增')
     const a = old?.load() ?? {}, b = pack.load()
     const {counts, rows} = compare(a, b)
-    if (stringify(a.sources) !== stringify(b.sources)) locks++
+    const names = new Set([...(a.sources ?? []), ...(b.sources ?? [])].map(source => source.name))
+    for (const name of names) {
+      const prev = a.sources?.find(x => x.name === name)
+      const next = b.sources?.find(x => x.name === name)
+      if (prev?.sha256 !== next?.sha256 || prev?.license !== next?.license) {
+        const label = src => src ? safe(src.license) + ' · ' + src.sha256.slice(0,10) : '—'
+        sources.add(`- ${safe(name)}　${label(prev)} → ${label(next)}`)
+      }
+    }
     counts.forEach((v, i) => { totals[i] += v })
     tables.push([pack.name, `${old?.version ?? '—'} → ${pack.version}`, ...counts])
     for (const change of rows) {
@@ -90,10 +98,11 @@ export function changes(ref) {
     `**新增 ${totals[0]}**　删除 ${totals[1]}　同码换词 ${totals[2]}　调权 ${totals[3]}　规则调整 ${totals[4]}`,
     '', '| 词库 | 版本 | ' + fields.join(' | ') + ' |', '|---|---|---:|---:|---:|---:|---:|',
     ...tables.map(cells => '| ' + cells.join(' | ') + ' |'), '',
-    `${locks} 个包的来源记录有变化。各包单独计数，跨包的同一个词可能出现多次。`, '',
+    '各包单独计数，跨包的同一个词可能出现多次。', '',
     risks.length ? `**优先复核 ${risks.length} 项**　同音换词、专名纠错或排序变化可能影响原来的输入。` :
       '未发现同码换词或规则调整，仍需抽查新词和删除项。', '',
-    ...examples.map(([kind, group, key, a, b]) => `- ${kind} · ${group}　\`${safe(key)}\`　\`${a}\` → \`${b}\``)
+    ...examples.map(([kind, group, key, a, b]) => `- ${kind} · ${group}　\`${safe(key)}\`　\`${a}\` → \`${b}\``),
+    '', '### 来源核对', '', ...(sources.size ? sources : ['原料摘要和许可标识未变化。'])
   ].join('\n')
   const tsv = [['词库','变化','类别','键','原值','新值'], ...details]
     .map(row => row.map(x => String(x).replace(/[\n\r\t]/g, ' ').replace(/^[=+\-@]/, "'$&")).join('\t')).join('\n')

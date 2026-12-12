@@ -25,6 +25,22 @@ function reportIssue(subject, body) {
   note(gh('issue', 'create', '-a', 'aifllow', '-t', subject, '-b', body))
 }
 
+function baseline() {
+  const statuses = api('commits/' + base + '/status').statuses
+  const audit = statuses.find(s => s.context === 'lexicon/review' && s.state === 'success')
+  const catalog = read('lexicon/v2/industry/catalog.json')
+  const pub = read('lexicon/v2/latest.json')
+  const message = [
+    '## 词库审核中心', '',
+    '当前主分支与稳定版的词库一致，无需批准发布。', '',
+    '**公共词库**　第 ' + pub.version + ' 版　　**行业词库**　' + catalog.length + ' 包 · ' +
+      catalog.reduce((n, item) => n + item.count, 0).toLocaleString('zh-CN') + ' 条', '',
+    '[待办与初审](' + link + '/issues?q=is%3Aissue+is%3Aopen+assignee%3Aaifllow+in%3Atitle+%E8%AF%8D%E5%BA%93)',
+    audit ? ' · [上次发布](' + audit.target_url + ')' : '', ' · [审核说明](' + link + '/blob/main/docs/promotion.md)'
+  ]
+  note(message.join('\n'))
+}
+
 function review() {
   const trigger = event.workflow_run
   if (trigger && (trigger.head_repository?.full_name !== repo || trigger.head_branch !== 'main' ||
@@ -50,7 +66,7 @@ function review() {
   }
   const formal = kind === 'release'
   const delta = changes(formal ? base : sha)
-  if (!delta) return note('## 词库审核中心\n\n没有新的词库变化。')
+  if (!delta) return formal ? baseline() : note('上游文件变化，但没有可供审核的词包。')
   if (formal) {
     const result = spawnSync('packaging/promote-dictionary', ['--checks'],
       {encoding: 'utf8', env:{...env, CANDIDATE:sha}})
@@ -72,7 +88,7 @@ function review() {
   const issueTitle = `[词库] ${title[kind]} · ${sha.slice(0,10)}` + (formal ? '' : ' · ' + artifact)
   const corpus = read('examples/corpus/results.json')
   const validation = ['validation','tai','aishell','zh'].map(k => corpus[k])
-  const quality = formal ? `- 真人语料　${validation.reduce((n,v)=>n+v.samples,0)} 条　受损 ${validation.reduce((n,v)=>n+v.damaged,0)} 条` :
+  const quality = formal ? `- 真人语料　${validation.reduce((n,v)=>n+v.samples,0)} 条　原本正确、改后出错 ${validation.reduce((n,v)=>n+v.damaged,0)} 条` :
     '- 送交复测后检查真人录音和合成语音。'
   const lines = [`[主分支 ${sha.slice(0,10)}](${link}/commit/${sha}) · [稳定版](${link}/tree/${base}/lexicon/v2) · [完整差异表](${runLink(env.GITHUB_RUN_ID)}#artifacts)`,
     '', delta.summary, '', '## 校验与实测', '',

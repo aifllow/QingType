@@ -57,14 +57,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node .github/review/center.mjs prepare
-      - name: 校验语料并回放
+      - name: 准备离线模型与测试环境
         env:
           ACCEPT: ${{ vars.QINGTYPE_VOICE_CI }}
         run: |
           test "$ACCEPT" = accept-terms
-          .github/review/replay
+          .github/review/replay models
+      - name: 获取并校验公开语料
+        run: .github/review/replay fetch
+      - name: 分批回放录音并校验误改率
+        run: .github/review/replay measure
       - name: 逐字重建并复测候选
-        if: github.event_name == 'issue_comment'
         run: .github/review/verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.event_name == 'issue_comment'
@@ -149,7 +152,7 @@ jobs:
 
   result:
     needs: [decision, submit, publish, samples, audit]
-    if: always() && needs.decision.result == 'success'
+    if: always() && (needs.decision.result == 'success' || needs.decision.result == 'failure')
     runs-on: ubuntu-26.04
     permissions:
       issues: write
@@ -164,7 +167,9 @@ jobs:
           PUBLISH: ${{ needs.publish.result }}
         run: |
           log="[查看记录]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
-          if [[ $ACTION == reject ]]; then
+          if [[ -z $ACTION ]]; then
+            gh issue comment "$ISSUE" -b "确认未生效。请检查口令、报告状态和主分支版本。$log"
+          elif [[ $ACTION == reject ]]; then
             gh issue close "$ISSUE" -r 'not planned' -c "已驳回，未发布。$log"
           elif [[ $SUBMIT == success ]]; then
             gh issue close "$ISSUE" -c "候选已送交主分支检查，通过后另发正式审核报告。$log"

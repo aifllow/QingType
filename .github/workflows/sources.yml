@@ -16,12 +16,14 @@ jobs:
         with:
           persist-credentials: false
       - name: 核对词表、文档与许可
+        id: watch
         shell: bash
         run: |
           mkdir -p dist/proposal
           examples/words/watch dist/proposal/sources.json | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ -s dist/proposal/sources.json ]]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
       - name: 构建公共词库并抽测
-        if: hashFiles('dist/proposal/sources.json') != ''
+        if: steps.watch.outputs.changed == 'true'
         shell: bash
         run: |
           sudo apt-get update
@@ -37,7 +39,7 @@ jobs:
           cargo run --release --locked --example typing -- --packs lexicon/v2/industry | tee dist/proposal/typing.txt
           cargo run --release --locked --example typing | tee -a dist/proposal/typing.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: hashFiles('dist/proposal/latest.json') != ''
+        if: steps.watch.outputs.changed == 'true'
         with:
           name: public-review
           path: dist/proposal/

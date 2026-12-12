@@ -12,4 +12,7 @@ cargo run --release --locked --example industry -- check "$rev" "$RUNNER_TEMP/ra
 cargo test --release --locked --all-targets
 cargo run --release --locked --example typing -- --packs "$base"
 cargo run --release --locked --example typing
-cp examples/corpus/results.json examples/quality/voice.json dist/review/
+cargo run --release --locked --example typing -- --learn
+if [[ -d dist/review ]]; then
+    cp examples/corpus/results.json examples/quality/voice.json dist/review/
+fi
