@@ -1,70 +1,20 @@
-name: 发布词库
+name: 词库复测与发布
 on:
   workflow_dispatch:
-    inputs:
-      sha:
-        description: 已审核的 main 完整提交号
-        required: true
-        type: string
-      review:
-        description: 审核人、许可核对结果和误改检查结论（12 至 240 字）
-        required: true
-        type: string
-      approved:
-        description: 已复核来源、词条和实测结果，同意发布
-        required: true
-        type: boolean
-        default: false
 
-concurrency: lexicon-stable
 permissions: {}
 
 jobs:
-  audit:
-    runs-on: ubuntu-26.04
+  replay_samples:
+    name: 公开语料复测
+    if: github.repository == 'aifllow/QingType' && github.actor == 'aifllow' && github.triggering_actor == 'aifllow' && vars.QINGTYPE_VOICE_CI == 'accept-terms'
     permissions:
-      actions: read
       contents: read
-    outputs:
-      previous: ${{ steps.gate.outputs.previous }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - id: gate
-        name: 核对审核记录、实测与历史版本
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CANDIDATE: ${{ inputs.sha }}
-          REVIEW: ${{ inputs.review }}
-          APPROVED: ${{ inputs.approved }}
-        run: packaging/promote-dictionary
-
-  publish:
-    needs: audit
-    if: github.ref == 'refs/heads/main' && inputs.approved && inputs.sha == github.sha
-    runs-on: ubuntu-26.04
-    permissions:
-      contents: write
-      statuses: write
-    steps:
-      - name: 发布已审核的提交
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREVIOUS: ${{ needs.audit.outputs.previous }}
-        run: |
-          set -euo pipefail
-          git_api="repos/$GITHUB_REPOSITORY/git"
-          test "$(gh api "$git_api/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
-            -f context=lexicon/review -f state=success \
-            -f description='已核对许可、审核记录与本次提交的实测结果' \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          if [[ -n $PREVIOUS ]]; then
-            test "$(gh api "$git_api/ref/heads/lexicon-stable" --jq .object.sha)" = "$PREVIOUS"
-            gh api --method PATCH "$git_api/refs/heads/lexicon-stable" -f sha="$GITHUB_SHA" -F force=false
-          else
-            gh api --method POST "$git_api/refs" -f ref=refs/heads/lexicon-stable -f sha="$GITHUB_SHA"
-          fi
-          test "$(gh api "$git_api/ref/heads/lexicon-stable" --jq .object.sha)" = "$GITHUB_SHA"
+      - name: 校验语料并回放
+        run: .github/review/replay
