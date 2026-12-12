@@ -1,72 +1,74 @@
 <div align="center">
-  <img src="assets/icon.svg" width="82" alt="">
+  <img src="assets/icon.svg" width="76" alt="">
   <h1>轻言 · QingType</h1>
-  <p>在 Ubuntu 上打中文。会双拼就用双拼，偶尔忘了怎么拆，直接打全拼。</p>
-  <p><a href="https://github.com/aifllow/QingType/releases">下载 .deb</a> · <a href="docs/media/typing.mp4">看 14 秒演示</a> · <a href="docs/architecture.md">设计与实现</a> · <a href="README.en.md">English</a></p>
-  <a href="docs/media/typing.mp4"><img src="docs/settings.png" width="760" alt="试打页，左边可以打字或听写，右边的声环随输入起伏"></a>
+  <p>Ubuntu 上的中文输入法。双拼、全拼和英文可以混着打，也能离线听写。</p>
+  <p><a href="https://github.com/aifllow/QingType/releases/latest"><strong>下载 .deb</strong></a>　·　<a href="docs/guide.md">使用指南</a>　·　<a href="docs/media/typing.mp4">看 14 秒演示</a>　·　<a href="README.en.md">English</a></p>
+  <a href="docs/media/typing.mp4"><img src="docs/settings.png" width="720" alt="轻言试打页。可以直接打字、按 F8 听写，或照着左下角的提示练习双拼。"></a>
 </div>
 
-有时一句话里最麻烦的是夹在中间的几个英文字母。试试直接敲 `woysRustxpddma`，再按空格。你会得到「我用 Rust 写代码」，中途不用切换输入法。
+写「**我用 Rust 写代码**」时，你会切几次输入法？
 
-要写一大段，按住 **F8** 说，松开再看一遍。拿不准的地方按 Tab 对照原稿，空格确认，Esc 放弃。键盘和听写共用一份专名表，人名、项目名只需教一次。
+用小鹤双拼，敲 `woysRustxpddma`。用全拼，敲 `woyongRustxiedaima`。最后按一次空格就好，连 Rust 两边的空格也替你留好了。
+
+## 安装
+
+目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
+
+1. 下载 [轻言 1.2.0](https://github.com/aifllow/QingType/releases/download/v1.2.0/qingtype_1.2.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.2.0/qingtype_1.2.0_amd64.deb.sha256)，放在同一个目录。
+2. 在这个目录打开终端，校验通过后安装。
+
+   ```sh
+   sha256sum -c qingtype_1.2.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.2.0_amd64.deb
+   ```
+
+3. 打开「轻言 · QingType」，点「启用轻言」，在桌面顶栏切换输入源。若没看到，注销后重新登录。
+
+只打字，到这里就装好了。去「试打」敲 `nihaoshijie`，第一次用双拼也可以照着左下角的提示试一遍。
+
+## 按住 F8，说完再松手
+
+在「组件」里勾选「离线听写」（约 419 MiB），查看来源和许可后下载。说完一句，先看看预览。按空格送进输入框，按 Esc 放弃。装了「文字整理」后，可以按 Tab 对照原话。
 
 <p align="center">
-  <a href="docs/media/hud.mp4"><img src="docs/media/strip.gif" width="550" alt="从选词、听写到确认的悬浮条"></a><br>
-  <a href="docs/media/hud.mp4">悬浮条演示</a> · <a href="docs/media/hud.png">录音状态</a>
+  <a href="docs/media/hud.mp4"><img src="docs/media/strip.gif" width="550" alt="悬浮条演示，显示选词、录音和确认状态"></a><br>
+  <a href="docs/media/hud.mp4">播放悬浮条演示</a>　·　<a href="docs/media/hud.png">查看录音状态</a>
 </p>
 
-## 装好就能打字
-
-目前支持 **Ubuntu 26.04、x86-64、GNOME 和 IBus**。从[发布页](https://github.com/aifllow/QingType/releases)下载同一版本的安装包和校验文件。在下载目录运行下面两行。
-
-```sh
-sha256sum -c qingtype_1.2.0_amd64.deb.sha256
-sudo apt install ./qingtype_1.2.0_amd64.deb
-```
-
-打开「轻言 · QingType」，点「启用轻言」，在顶栏切换输入源。若暂时看不到，注销后重新登录。用过早期用户版的朋友，先看[迁移说明](docs/build.md#迁移与卸载)。
-
-键盘不需要模型。想用听写就勾选「离线听写」，约 419 MiB。需要整理口述稿，再选「文字整理」。组件页会一起选好必需的依赖，显示大小、来源和[许可](THIRD_PARTY.md)。确认后才下载。
-
 <details>
-  <summary>查看组件、词库、联测和偏好</summary>
+  <summary>看看组件、浅色界面、词库、联测和偏好</summary>
 
-  <img src="docs/media/welcome.png" width="760" alt="首次启用和可选组件">
-  <p>试打时可以随时改用全拼，练习码也会一起换。</p>
-  <img src="docs/media/settings.png" width="760" alt="试打与连打练习">
-  <img src="docs/media/phrases.png" width="760" alt="简码和个人短语">
-  <img src="docs/media/lab.png" width="760" alt="跟读、校正和样本管理">
-  <img src="docs/media/preferences.png" width="760" alt="键盘偏好">
-
-  截图取自 1.2。两段无声视频录于 1.1，听写用的是示例音频。
+  <p>每个组件都能单独查看大小和许可。已有的组件会标出来。</p>
+  <img src="docs/media/welcome.png" width="720" alt="组件选择和启用入口">
+  <p>试打也能练双拼。切换拼法，练习提示跟着换。</p>
+  <img src="docs/media/settings.png" width="720" alt="浅色试打页">
+  <p>给常用回复设个简码。人名和项目名放到共享专名里，听写纠错也用得上。</p>
+  <img src="docs/media/phrases.png" width="720" alt="个人短语和共享专名">
+  <p>想知道哪几个字容易听错，可以用「联测」跟读一句。</p>
+  <img src="docs/media/lab.png" width="720" alt="跟读、纠错和本机样本">
+  <img src="docs/media/preferences.png" width="720" alt="键盘偏好">
+  <p>截图取自 1.2。两段无声视频录于 1.1，听写用的是示例音频。</p>
 </details>
 
-## 几个顺手的按键
+## 写过的话留在哪里
 
-| 想做的事 | 按键 |
-| --- | --- |
-| 切换中英文 | 轻按 Shift |
-| 换一种拼法，或改变默认拼法 | Tab 或 Ctrl + 分号 |
-| 选词，或按编号上屏 | 空格或 1 到 5 |
-| 在拼音里按音节移动、删除 | Ctrl + ← / → 或 Ctrl + 退格 |
-| 保留原样输入的字母 | 回车 |
-| 忘记高亮的已学词 | Ctrl + Delete |
-| 整理当前首选句 | Ctrl + 回车 |
+组词、听写和文字整理都在本机完成。普通听写不保存录音文件，确认联测会留样。选词记录可能包含短词，可以随时[关闭学习或清除记录](docs/guide.md#管理本机记录)。安装包不带模型。下载可选组件会连接上游站点，详见[来源与许可](THIRD_PARTY.md)。
 
-## 写下的话留在哪里
+[选词和改拼音](docs/guide.md#选词和改拼音) · [短语和专名](docs/guide.md#短语和专名) · [安装可选组件](docs/guide.md#安装可选组件) · [常见问题](docs/guide.md#常见问题)
 
-组词、识别和整理都在本机完成。普通听写不保存录音文件。「联测」需要你确认才会保存录音和稿件，最多 5 条，超过 24 小时会在下次清理时移除。选词记录可能含有原文短词，可以在「偏好 → 学习」关闭或清除。
+## 从按键到上屏
 
-## 这套输入法是怎么做的
+轻言用 Rust 编写。键盘保留原始按键，整句已经有了候选，仍能退回去改一个音节。语音识别在独立进程里运行。切换输入框会取消旧任务，避免把刚才的话写错地方。
 
-轻言用 Rust 写成，键盘组词直接在输入引擎里完成。语音识别放在单独的进程里，预览先回来，整理可以稍后完成。输入框换了焦点，轻言会丢弃旧任务的结果。界面跟着按键和音量动，静下来就停止逐帧绘制。
+[架构图与源码导读](docs/architecture.md) · [构建 .deb](docs/build.md) · [按键延迟与选词实测](docs/verification.md)
 
-[架构与数据流](docs/architecture.md) · [从源码构建](docs/build.md) · [测试方法和结果](docs/verification.md)
+## 一起改进轻言
 
-如果一个词总是选错，欢迎在 [Issues](https://github.com/aifllow/QingType/issues) 留下拼法、实际首选和期望结果。把真实姓名换成例子，就能帮我们复现。请别上传个人词库、原始录音或完整配置。
+一个老是选错的词就值得报。写下按键、实际首选和想要的结果，换掉例子里的真实姓名即可。
+
+[反馈问题](https://github.com/aifllow/QingType/issues/new?template=bug.yml) · [提个建议](https://github.com/aifllow/QingType/issues/new?template=feature.yml) · [参与贡献](CONTRIBUTING.md)
 
 ## 许可
 
 Copyright © 2026 QingType contributors. [GPL-3.0-or-later](LICENSE)
 
-欢迎使用、修改和分发，包括商业用途。分发受许可覆盖的修改版时，请保留版权和许可声明，标明修改与日期，并按 GPL 提供对应源码。衍生项目请清楚标注来源，避免用轻言的名称或图标暗示官方发布或背书。
+欢迎使用、修改和分发，包括商业用途。分发受许可覆盖的修改版时，请保留版权和许可声明，标明修改与日期，并按 GPL 提供对应源码。请勿用轻言的名称或图标暗示官方发布或背书。

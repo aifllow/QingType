@@ -1,0 +1,33 @@
+name: Ubuntu
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: 准备桌面依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
+            libibus-1.0-5 ibus ibus-table libpinyin15 libpinyin-data libopencc1.1 libopencc-data \
+            pipewire-bin wamerican dbus-daemon wget ca-certificates tar bzip2 perl desktop-file-utils
+      - name: 检查格式和桌面入口
+        run: |
+          cargo fmt --all -- --check
+          desktop-file-validate packaging/*.desktop
+      - name: 单元和集成测试
+        run: cargo test --release --locked --all-targets
+      - name: 回放按键
+        run: cargo run --release --locked --example typing

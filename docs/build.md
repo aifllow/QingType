@@ -5,7 +5,7 @@
 ```sh
 sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
   libibus-1.0-5 ibus ibus-table libpinyin15 libpinyin-data libopencc1.1 libopencc-data \
-  pipewire-bin wamerican wget ca-certificates tar bzip2 perl desktop-file-utils
+  pipewire-bin wamerican dbus-daemon wget ca-certificates tar bzip2 perl desktop-file-utils
 packaging/build-deb
 ```
 

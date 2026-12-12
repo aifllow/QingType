@@ -1,22 +1,37 @@
-# 轻言 · QingType
+<div align="center">
+  <img src="assets/icon.svg" width="76" alt="">
+  <h1>QingType · 轻言</h1>
+  <p>A Chinese input method for Ubuntu, with mixed Chinese and English typing and optional offline dictation.</p>
+  <p><a href="https://github.com/aifllow/QingType/releases/latest">Download .deb</a> · <a href="docs/media/typing.mp4">14-second demo</a> · <a href="README.md">中文</a></p>
+  <a href="docs/media/typing.mp4"><img src="docs/settings.png" width="720" alt="The typing pad, Shuangpin practice and keyboard shortcuts"></a>
+</div>
 
-A Chinese input method for GNOME on Ubuntu 26.04 x86-64. Mix Xiaohe Shuangpin, full Pinyin and English in the same sentence. Type `woysRustxpddma` and press Space for “我用 Rust 写代码”.
+Try typing **我用 Rust 写代码** without switching keyboards. Enter `woyongRustxiedaima` in full Pinyin or `woysRustxpddma` in Xiaohe Shuangpin. Press Space once. QingType keeps the capital R and adds the spaces around Rust.
 
-[中文](README.md) · [Releases](https://github.com/aifllow/QingType/releases) · [Demo](docs/media/typing.mp4) · [Voice indicator](docs/media/hud.mp4)
+## Install
 
-[![Typing in QingType](docs/settings.png)](docs/media/typing.mp4)
+The package targets **Ubuntu 26.04 x86-64 with GNOME and IBus**. The interface is in Chinese. If you previously ran `./install`, run `./install --detach` from the new source tree before installing the system package. It keeps your settings and models.
 
-Download the package and its checksum from the same release. From the download directory, run
+Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.2.0/qingtype_1.2.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.2.0/qingtype_1.2.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
 
 ```sh
-sha256sum -c qingtype_1.2.0_amd64.deb.sha256
-sudo apt install ./qingtype_1.2.0_amd64.deb
+sha256sum -c qingtype_1.2.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.2.0_amd64.deb
 ```
 
-Open **轻言 · QingType** and choose **启用轻言**. Select the new IBus input source in GNOME. Sign out and back in if it hasn't appeared. The interface is in Chinese.
+Open **轻言 · QingType**, click **启用轻言** and pick QingType in the top bar. Sign out and back in if it hasn't appeared. The keyboard needs no model downloads.
 
-The keyboard works offline without additional models. In **组件**, choose **离线听写** for dictation. Hold F8 to speak, release to preview, then press Space to insert or Esc to discard. Tap Shift to switch between Chinese and English.
+## Try it
 
-Processing runs locally. Downloads contact upstream hosts only when requested. Ordinary dictation does not save audio files. Confirmed test samples are kept locally, up to five at a time, and expire after 24 hours. Use made-up examples when reporting issues.
+| Key | Action |
+| --- | --- |
+| Tap Shift | Switch between Chinese and English |
+| Tab while composing | Try the other Pinyin layout for this phrase |
+| Space or 1–5 | Select a candidate |
+| Enter while composing | Insert the letters as typed |
+| Esc | Discard the pending text |
 
-[Build and migration](docs/build.md) · [Architecture](docs/architecture.md) · [Third-party terms](THIRD_PARTY.md) · [GPL-3.0-or-later](LICENSE)
+For dictation, open **组件**, select **离线听写** (about 419 MiB), review the terms and download. Hold F8 to speak, release to preview and press Space to insert. [Watch the voice indicator](docs/media/hud.mp4).
+
+Typing, speech recognition and editing run locally. Ordinary dictation does not save audio files. Confirmed test recordings are kept locally, up to five at a time, and removed at the next cleanup after 24 hours. Please report issues using invented examples.
+
+[User guide](docs/guide.md) · [Architecture](docs/architecture.md) · [Build](docs/build.md) · [Contribute](CONTRIBUTING.md) · [Third-party terms](THIRD_PARTY.md) · [GPL-3.0-or-later](LICENSE)

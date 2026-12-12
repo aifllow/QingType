@@ -1,0 +1,18 @@
+name: 提个建议
+description: 说说你想让轻言在哪一步更顺手。
+body:
+  - type: markdown
+    attributes:
+      value: 这里的内容会公开。请用虚构的例句，别上传个人词库、录音或完整配置。
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 哪一步用起来不方便？
+      placeholder: 经常要在两种拼法之间切换，打到一半容易忘记当前用的是哪一种。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 怎样改会更顺手？
+      description: 如果有想法，可以举个例子。

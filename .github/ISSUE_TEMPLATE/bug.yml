@@ -1,0 +1,26 @@
+name: 反馈问题
+description: 选词不准、听写出错，或安装和使用时遇到了问题。
+body:
+  - type: markdown
+    attributes:
+      value: 这里的内容会公开。请用虚构的例句，别上传个人词库、录音或完整配置。
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎样能重现这个问题？
+      description: 请写出操作步骤。遇到选词问题时，保留按键顺序和字母大小写。
+      placeholder: 在文本编辑器里输入 woysRustxpddma，再按空格。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 实际结果和你预期的有什么不同？
+      description: 比如首选是哪个词，你想打的是哪个词。
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 轻言版本、系统和出问题的应用
+      placeholder: 轻言 1.2.0，Ubuntu 26.04，GNOME 文本编辑器
