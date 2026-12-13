@@ -46,11 +46,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.10.0](https://github.com/aifllow/QingType/releases/download/v1.10.0/qingtype_1.10.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.10.0/qingtype_1.10.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.11.0](https://github.com/aifllow/QingType/releases/download/v1.11.0/qingtype_1.11.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.11.0/qingtype_1.11.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.10.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.10.0_amd64.deb
+   sha256sum -c qingtype_1.11.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.11.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
@@ -67,7 +67,7 @@
 
 把光标放进输入框，按住 F8 说话，松手看预览。按空格送进输入框，按 Esc 放弃。装了「文字整理」后，可以按 Tab 对照原话。
 
-说到「推送到 GitHub 的仓库」，你可以在预览里核对专名和大小写。轻言会对照几次识别的结果，再看前后说了什么。自己添的项目名优先。
+说到「把代码推到 GitHub，明天再看」，不用在英文前后刻意停顿。你接着说，轻言在本机复听上一句。遇到没听全的英文，它会核对同一段声音里的几种听法。项目名和大小写，松手后再看一眼就好。
 
 [看悬浮条演示](https://aifllow.github.io/QingType/strip.mp4)　·　[听写和确认](docs/guide.md#听写和确认)
 
@@ -89,7 +89,7 @@
 
 轻言用 Rust 管理按键和候选。继续往后打，整句解码会沿用前面已经算好的音节。听写在独立进程里跑。更新词库时，可以继续用旧词库打字，等新的准备好再换。
 
-同一台电脑，每轮回放 4,745 键，开启语境选词。三轮按键 P95 的中位数为 **3.66 毫秒**，计到生成候选。输入引擎峰值 **116.5 MiB**，不含桌面绘制和独立听写进程。
+同一台电脑，每轮回放 4,745 键，开启语境选词。三轮按键 P95 的中位数为 **2.90 毫秒**，计到生成候选。输入引擎峰值 **116.0 MiB**，不含桌面绘制和独立听写进程。
 
 [架构与源码](docs/architecture.md)　·　[性能和准确率](docs/verification.md)　·　[自己构建 .deb](docs/build.md)
 

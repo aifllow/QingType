@@ -1,4 +1,9 @@
-use super::{Message, RATE, Segment, available, evidence, slot};
+use super::{
+    Message, RATE, Segment, available, evidence,
+    overlap::{self, Clip},
+    slot,
+    timeline::Track,
+};
 use crate::config::runtime;
 use sherpa_onnx::{
     OfflineQwen3ASRModelConfig, OfflineRecognizer as Offline, OfflineRecognizerConfig,
@@ -8,7 +13,10 @@ use sherpa_onnx::{
 };
 use std::{
     io::{self, BufRead, Read, Write},
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, SyncSender},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -121,10 +129,10 @@ struct Review {
 }
 
 impl Review {
-    fn begin(model: String, hints: String) -> Self {
+    fn begin<'s>(scope: &'s thread::Scope<'s, '_>, model: String, hints: String) -> Self {
         let (requests, tasks) = mpsc::sync_channel::<Request>(1);
         let (results, answers) = mpsc::channel();
-        thread::spawn(move || {
+        scope.spawn(move || {
             let Some(_guard) = slot(if model == "qwen17" { 5120 } else { 3328 }) else {
                 return;
             };
@@ -153,22 +161,69 @@ impl Review {
 }
 
 #[derive(Default)]
-struct Phrase {
+enum Preview<'s> {
+    #[default]
+    Live,
+    Due(usize),
+    Checking(usize, thread::ScopedJoinHandle<'s, Option<String>>),
+    Limited,
+}
+
+impl Preview<'_> {
+    fn poll(&mut self, now: usize) -> Option<String> {
+        let Self::Checking(at, job) = self else {
+            return None;
+        };
+        if now >= *at + RATE * 9 / 10 {
+            *self = Self::Limited;
+            return None;
+        }
+        if !job.is_finished() {
+            return None;
+        }
+        let Self::Checking(at, job) = std::mem::take(self) else {
+            unreachable!()
+        };
+        let text = job.join().ok()??;
+        *self = Self::Due(at + (RATE * 9 / 10).max(at * 3 / 40));
+        let clean = text.trim_end_matches(['。', '，', '！', '？']);
+        (!clean.is_empty()).then(|| clean.to_owned())
+    }
+}
+
+#[derive(Default)]
+struct Phrase<'s> {
     audio: Vec<f32>,
     stream: Option<OnlineStream>,
     live: String,
     visible: String,
     pending: String,
     due: usize,
-    recheck: Option<usize>,
+    preview: Preview<'s>,
+    track: Track,
+    clip: Clip<'s>,
 }
 
-impl Phrase {
+impl<'s> Phrase<'s> {
+    fn queue(&mut self, text: String) {
+        if self.pending.is_empty() || !text.starts_with(&self.pending) {
+            self.due = self.audio.len()
+                + if text.starts_with(&self.visible) {
+                    2 * FRAME
+                } else {
+                    5 * FRAME
+                };
+        }
+        self.pending = text;
+    }
+
     fn update(
         &mut self,
+        scope: &'s thread::Scope<'s, '_>,
         online: &Online,
-        offline: Option<&Offline>,
+        offline: Option<&Arc<Offline>>,
         finish: bool,
+        publish: bool,
     ) -> io::Result<()> {
         let Some(stream) = &self.stream else {
             return Ok(());
@@ -183,49 +238,60 @@ impl Phrase {
             changed = true;
         }
         let now = self.audio.len();
-        if changed && let Some(hypothesis) = online.get_result(stream) {
+        if (finish || changed)
+            && let Some(hypothesis) = online.get_result(stream)
+        {
             let latest = evidence::strip(&hypothesis.text);
+            self.clip.align(
+                &hypothesis.tokens,
+                hypothesis.timestamps.as_deref().unwrap_or(&[]),
+            );
+            if finish {
+                if !latest.is_empty() {
+                    self.live = latest;
+                    self.track = Track::new(
+                        &hypothesis.tokens,
+                        hypothesis.timestamps.as_deref().unwrap_or(&[]),
+                        0.,
+                    )
+                    .unwrap_or_default();
+                }
+                return Ok(());
+            }
             if !latest.is_empty() && latest != self.live {
                 self.live = latest;
-                if finish {
-                    return Ok(());
-                }
-                let (mut text, echo) = evidence::preview(
+                let (text, echo) = evidence::preview(
                     &self.live,
                     &hypothesis.tokens,
                     hypothesis.timestamps.as_deref().unwrap_or(&[]),
                 );
-                if echo {
-                    self.recheck.get_or_insert(now);
+                if echo && offline.is_some() && matches!(self.preview, Preview::Live) {
+                    self.preview = Preview::Due(now);
                 }
-                if let Some(next) = self.recheck
-                    && let Some(asr) = offline
-                {
-                    if now < next {
-                        return Ok(());
-                    }
-                    let start = Instant::now();
-                    if let Some(correction) = decode(asr, &self.audio, Some(0)) {
-                        text = correction
-                            .text
-                            .trim_end_matches(['。', '，', '！', '？'])
-                            .to_owned();
-                    }
-                    self.recheck = (start.elapsed() < Duration::from_millis(900))
-                        .then_some(now + (RATE * 9 / 10).max(now * 3 / 40));
+                if matches!(self.preview, Preview::Live | Preview::Limited) {
+                    self.queue(text);
                 }
-                if self.pending.is_empty() || !text.starts_with(&self.pending) {
-                    self.due = now
-                        + if text.starts_with(&self.visible) {
-                            2 * FRAME
-                        } else {
-                            5 * FRAME
-                        };
-                }
-                self.pending = text;
             }
         }
-        if !finish && now >= self.due && !self.visible.starts_with(&self.pending) {
+        if finish {
+            return Ok(());
+        }
+        if let Some(text) = self.preview.poll(now) {
+            self.queue(text);
+        }
+        if let Preview::Due(next) = self.preview
+            && now >= next
+            && let Some(asr) = offline.cloned()
+        {
+            let audio = self.audio.clone();
+            self.preview = match overlap::speculate(scope, move || {
+                decode(&asr, &audio, Some(0)).map(|r| r.text)
+            }) {
+                Some(job) => Preview::Checking(now, job),
+                None => Preview::Due(now + 4 * FRAME),
+            };
+        }
+        if publish && now >= self.due && !self.visible.starts_with(&self.pending) {
             self.visible = std::mem::take(&mut self.pending);
             send(Message::Partial(self.visible.clone()))?;
         }
@@ -261,21 +327,33 @@ pub fn worker() -> io::Result<()> {
     let smart = model.is_some();
     // Only the interactive recognizer gets a short CPU burst. Batch replay already
     // runs several workers, and the optional review can overlap the main pass.
-    let loader = thread::spawn(move || {
-        let cores = thread::available_parallelism().map_or(2, usize::from);
-        let asr = offline("sense", String::new(), (cores / 2).clamp(1, 8) as i32);
-        if smart {
-            crate::text::lexicon::current();
-        }
-        asr
-    });
-    let (online, vad) = online()?;
-    run(source, &online, &vad, None, Some(loader), model, hints)
+    // Publish Done before draining native tasks, but never let them outlive the worker.
+    thread::scope(|scope| {
+        let loader = scope.spawn(move || {
+            let cores = thread::available_parallelism().map_or(2, usize::from);
+            let asr = offline("sense", String::new(), (cores / 2).clamp(1, 8) as i32).map(Arc::new);
+            if smart {
+                crate::text::lexicon::current();
+            }
+            asr
+        });
+        let (online, vad) = online()?;
+        run(
+            scope,
+            source,
+            &online,
+            &vad,
+            None,
+            Some(loader),
+            (model, hints),
+        )
+    })
 }
 
 pub fn transcribe(paths: impl Iterator<Item = String>) -> io::Result<()> {
-    let model =
-        offline("sense", String::new(), 2).ok_or_else(|| io::Error::other("缺少听写模型"))?;
+    let model = offline("sense", String::new(), 2)
+        .map(Arc::new)
+        .ok_or_else(|| io::Error::other("缺少听写模型"))?;
     let (online, vad) = online()?;
     for path in paths {
         let super::capture::Input::Wav(wav) =
@@ -284,36 +362,137 @@ pub fn transcribe(paths: impl Iterator<Item = String>) -> io::Result<()> {
             unreachable!()
         };
         vad.reset();
-        run(
-            wav,
-            &online,
-            &vad,
-            Some(&model),
-            None,
-            Some("sense".into()),
-            String::new(),
-        )?;
+        thread::scope(|scope| {
+            run(
+                scope,
+                wav,
+                &online,
+                &vad,
+                Some(model.clone()),
+                None,
+                (Some("sense".into()), String::new()),
+            )
+        })?;
     }
     Ok(())
 }
 
-fn run(
+struct Chunk<'s> {
+    heard: Option<evidence::Heard>,
+    audio: Vec<f32>,
+    live: String,
+    track: Track,
+    clip: Clip<'s>,
+    end: usize,
+    forced: bool,
+}
+
+struct Decoded {
+    part: Segment,
+    audio: Vec<f32>,
+    end: usize,
+}
+
+impl Chunk<'_> {
+    fn decode(self, asr: Option<&Offline>, smart: bool, parallel: bool) -> Decoded {
+        let mut part = asr
+            .and_then(|m| {
+                let mixed =
+                    self.live.is_empty() || self.live.bytes().any(|b| b.is_ascii_alphabetic());
+                let heard = self
+                    .heard
+                    .or_else(|| evidence::listen(m, &self.audio, smart && parallel && mixed))?;
+                evidence::correct(m, &self.audio, smart, &self.live, heard, self.clip)
+            })
+            .unwrap_or_else(|| Segment {
+                raw: self.live.clone(),
+                prepared: self.live.clone(),
+                ..Segment::default()
+            });
+        if !part.timeline.is_empty() {
+            part.timeline.push(self.track);
+        }
+        part.live = self.live;
+        part.forced = self.forced;
+        Decoded {
+            part,
+            audio: self.audio,
+            end: self.end,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Output<'s> {
+    pending: Option<(usize, thread::ScopedJoinHandle<'s, Decoded>)>,
+    optional: Option<(String, String)>,
+    review: Option<Review>,
+    id: usize,
+}
+
+impl<'s> Output<'s> {
+    // Capture must retain the oldest unfinished audio for a possible worker retry.
+    fn keep(&self, current: usize) -> usize {
+        self.pending.as_ref().map_or(current, |(start, _)| *start)
+    }
+
+    fn ready(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|(_, job)| job.is_finished())
+    }
+
+    fn flush(&mut self, scope: &'s thread::Scope<'s, '_>) -> io::Result<()> {
+        if let Some((_, job)) = self.pending.take() {
+            self.send(scope, job.join().map_err(|_| io::Error::other("复听中断"))?)?;
+        }
+        Ok(())
+    }
+
+    fn send(
+        &mut self,
+        scope: &'s thread::Scope<'s, '_>,
+        Decoded { part, audio, end }: Decoded,
+    ) -> io::Result<()> {
+        if !part.raw.chars().any(char::is_alphanumeric) {
+            return send(Message::Partial(String::new()));
+        }
+        if (self.optional.is_some() || self.review.is_some())
+            && evidence::needs_review(&part.raw, &part.live)
+        {
+            if let Some((name, mut words)) = self.optional.take() {
+                crate::text::lexicon::current().hotwords(&mut words, &part.raw);
+                self.review = Some(Review::begin(scope, name, words));
+            }
+            if let Some(review) = &self.review {
+                let _ = review.requests.try_send(Request { id: self.id, audio });
+            }
+        }
+        self.id += 1;
+        send(Message::Segment { end, part })
+    }
+}
+
+fn run<'s>(
+    scope: &'s thread::Scope<'s, '_>,
     mut source: impl Read,
     online: &Online,
     vad: &Vad,
-    loaded: Option<&Offline>,
-    mut loader: Option<thread::JoinHandle<Option<Offline>>>,
-    model: Option<String>,
-    hints: String,
+    mut loaded: Option<Arc<Offline>>,
+    mut loader: Option<thread::ScopedJoinHandle<'s, Option<Arc<Offline>>>>,
+    (model, hints): (Option<String>, String),
 ) -> io::Result<()> {
     let smart = model.is_some();
-    let mut optional = model
-        .filter(|m| matches!(m.as_str(), "qwen06" | "qwen17") && available(m))
-        .map(|m| (m, hints));
-    let mut review = None;
-    let mut offline = None;
+    let realtime = loader.is_some();
+    let parallel = realtime && thread::available_parallelism().is_ok_and(|n| n.get() >= 12);
+    let mut output = Output {
+        optional: model
+            .filter(|m| matches!(m.as_str(), "qwen06" | "qwen17") && available(m))
+            .map(|m| (m, hints)),
+        ..Output::default()
+    };
     let mut phrase = Phrase::default();
-    let (mut total, mut silent, mut energy, mut id) = (0usize, 0usize, 0f32, 0usize);
+    let (mut total, mut silent, mut energy) = (0usize, 0usize, 0f32);
     let mut frame = [0.; FRAME];
     loop {
         let n = read_frame(&mut source, &mut frame)?;
@@ -339,7 +518,7 @@ fn run(
                 let rms = (energy / (FRAME * 5) as f32).sqrt() * 32768.;
                 let volume = (1. + rms / 280.).log2().min(5.) as u8;
                 send(Message::Level {
-                    keep: total - phrase.audio.len(),
+                    keep: output.keep(total - phrase.audio.len()),
                     volume,
                     idle: (silent / RATE) as u32,
                 })?;
@@ -353,57 +532,73 @@ fn run(
             .as_ref()
             .is_some_and(|h| h.is_finished() || (boundary && phrase.stream.is_some()))
         {
-            offline = loader.take().and_then(|h| h.join().ok().flatten());
+            loaded = loader.take().and_then(|h| h.join().ok().flatten());
         }
-        let recognizer = loaded.or(offline.as_ref());
+        let closing = boundary && phrase.stream.is_some();
+        if done || closing || output.ready() {
+            output.flush(scope)?;
+        }
         if !boundary {
-            phrase.update(online, recognizer, false)?;
+            let preview = if realtime && output.pending.is_none() {
+                loaded.as_ref()
+            } else {
+                None
+            };
+            phrase.update(scope, online, preview, false, output.pending.is_none())?;
+            if parallel
+                && smart
+                && matches!(phrase.preview, Preview::Live)
+                && let Some(asr) = preview
+            {
+                phrase.clip.start(scope, asr, &phrase.audio);
+            }
         }
-        if boundary && phrase.stream.is_some() {
-            // Flushing the final streaming frames and decoding the complete audio
-            // use different models. Join both before voting on any spelling.
+        if closing {
             let audio = std::mem::take(&mut phrase.audio);
-            let parallel =
-                loaded.is_none() && thread::available_parallelism().is_ok_and(|n| n.get() >= 12);
-            let speculate = parallel
-                && (phrase.live.is_empty() || phrase.live.bytes().any(|b| b.is_ascii_alphabetic()));
-            let complete =
-                || recognizer.and_then(|asr| evidence::correct(asr, &audio, smart, speculate));
-            let result = thread::scope(|scope| {
-                let job = if parallel && recognizer.is_some() {
-                    thread::Builder::new().spawn_scoped(scope, complete).ok()
+            // The final streaming frames and the padded recordings are independent.
+            let heard = thread::scope(|local| {
+                let job = if done
+                    && parallel
+                    && let Some(asr) = loaded.as_ref()
+                {
+                    let mixed = phrase.live.is_empty()
+                        || phrase.live.bytes().any(|b| b.is_ascii_alphabetic());
+                    let samples = &audio;
+                    thread::Builder::new()
+                        .spawn_scoped(local, move || {
+                            evidence::listen(asr, samples, smart && mixed)
+                        })
+                        .ok()
                 } else {
                     None
                 };
-                phrase.update(online, None, true)?;
-                match job {
-                    Some(job) => job.join().map_err(|_| io::Error::other("复听中断")),
-                    None => Ok(complete()),
-                }
+                phrase.update(scope, online, None, true, false)?;
+                Ok::<_, io::Error>(job.and_then(|j| j.join().ok().flatten()))
             })?;
-            let mut part = result.unwrap_or_else(|| Segment {
-                raw: phrase.live.clone(),
-                prepared: phrase.live.clone(),
-                ..Segment::default()
-            });
-            if part.raw.chars().any(char::is_alphanumeric) {
-                if (optional.is_some() || review.is_some())
-                    && evidence::needs_review(&part.raw, &phrase.live)
-                {
-                    if let Some((name, mut words)) = optional.take() {
-                        crate::text::lexicon::current().hotwords(&mut words, &part.raw);
-                        review = Some(Review::begin(name, words));
-                    }
-                    if let Some(review) = &review {
-                        let _ = review.requests.try_send(Request { id, audio });
-                    }
-                }
-                part.live = phrase.live;
-                part.forced = forced;
-                send(Message::Segment { end: total, part })?;
-                id += 1;
+            let start = total - audio.len();
+            let chunk = Chunk {
+                heard,
+                audio,
+                live: std::mem::take(&mut phrase.live),
+                track: std::mem::take(&mut phrase.track),
+                clip: std::mem::take(&mut phrase.clip),
+                end: total,
+                forced,
+            };
+            let (tx, rx) = mpsc::channel::<Chunk>();
+            if realtime
+                && !done
+                && let Some(asr) = loaded.clone()
+                && let Ok(job) = thread::Builder::new().spawn_scoped(scope, move || {
+                    rx.recv()
+                        .expect("录音片段")
+                        .decode(Some(&asr), smart, parallel)
+                })
+            {
+                tx.send(chunk).map_err(|_| io::Error::other("复听中断"))?;
+                output.pending = Some((start, job));
             } else {
-                send(Message::Partial(String::new()))?;
+                output.send(scope, chunk.decode(loaded.as_deref(), smart, parallel))?;
             }
             phrase = Phrase::default();
             vad.reset();
@@ -412,11 +607,60 @@ fn run(
             break;
         }
     }
-    let edits = if let Some(review) = review {
+    let edits = if let Some(review) = output.review {
         send(Message::Checking)?;
         review.finish()
     } else {
         vec![]
     };
     send(Message::Done(silent >= 30 * RATE, edits))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn empty_preview_preserves_the_next_offline_check() {
+        thread::scope(|scope| {
+            let job = scope.spawn(|| Some("。".into()));
+            while !job.is_finished() {
+                thread::yield_now();
+            }
+            let mut preview = Preview::Checking(0, job);
+            assert!(preview.poll(FRAME).is_none());
+            assert!(matches!(preview, Preview::Due(_)));
+        });
+    }
+
+    #[test]
+    fn slow_previews_do_not_replace_new_speech() {
+        thread::scope(|scope| {
+            let mut preview = Preview::Checking(0, scope.spawn(|| Some("旧稿".into())));
+            assert!(preview.poll(RATE).is_none());
+            assert!(matches!(preview, Preview::Limited));
+        });
+    }
+
+    #[test]
+    fn replay_keeps_unconfirmed_audio_even_when_the_job_finishes() {
+        thread::scope(|scope| {
+            let mut output = Output::default();
+            assert_eq!(output.keep(23), 23);
+            output.pending = Some((
+                23,
+                scope.spawn(|| Decoded {
+                    part: Segment::default(),
+                    audio: vec![],
+                    end: 100,
+                }),
+            ));
+            assert_eq!(output.keep(100), 23);
+            while !output.ready() {
+                thread::yield_now();
+            }
+            assert_eq!(output.keep(140), 23);
+            output.flush(scope).unwrap();
+            assert_eq!(output.keep(140), 140);
+        });
+    }
 }

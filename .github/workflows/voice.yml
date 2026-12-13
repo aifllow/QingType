@@ -28,3 +28,11 @@ jobs:
         run: cargo run --release --locked -- install --models-only --no-llm --accept-terms
       - name: 回放合成样音
         run: examples/quality/voice
+      - name: 静音后正常退出
+        shell: bash
+        run: |
+          { printf '["sense",""]\n'; head -c 32000 /dev/zero; } > "$RUNNER_TEMP/silence"
+          for i in {1..10}; do
+            timeout 30 target/release/qingyan speech-worker < "$RUNNER_TEMP/silence" |
+              jq -se 'last.Done == [false, []] and all(.[]; has("Segment") | not)'
+          done

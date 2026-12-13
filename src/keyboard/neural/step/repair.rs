@@ -249,10 +249,7 @@ impl Step {
             return;
         }
         let prefix = crate::text::tail(prefix, 12);
-        if self.cache.nodes.len() > 180 || self.cache.prefix != prefix {
-            self.clear();
-            self.cache.prefix = prefix.to_owned();
-        }
+        self.prepare(prefix);
         let mut baseline = f32::NEG_INFINITY;
         if let Some(first) = current {
             let w = &first.text;

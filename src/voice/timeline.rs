@@ -1,0 +1,313 @@
+use crate::text::{lexicon, rx, sensitive, terms};
+use serde::{Deserialize, Serialize};
+
+#[derive(Default, Deserialize, Serialize)]
+pub(super) struct Track(Vec<Stamp>);
+
+// First and last token emissions in milliseconds, relative to the same PCM segment.
+#[derive(Deserialize, Serialize, PartialEq)]
+struct Stamp(String, i32, i32);
+
+fn units(text: &str) -> impl Iterator<Item = regex::Match<'_>> {
+    rx!(r"[A-Za-z]+|[\p{Han}\d]").find_iter(text)
+}
+
+impl Track {
+    pub(super) fn new(tokens: &[String], times: &[f32], origin: f32) -> Option<Self> {
+        if tokens.is_empty()
+            || tokens.len() != times.len()
+            || !origin.is_finite()
+            || !times.is_sorted()
+            || !times.iter().all(|t| (0.0..=60.0).contains(t))
+        {
+            return None;
+        }
+        let mut text = String::new();
+        let mut clock = Vec::new();
+        for (piece, t) in tokens.iter().zip(times) {
+            text.push_str(piece);
+            clock.resize(text.len(), ((t + origin) * 1000.).round() as i32);
+        }
+        Some(Self(
+            units(&text)
+                .map(|w| {
+                    Stamp(
+                        w.as_str().to_ascii_lowercase(),
+                        clock[w.start()],
+                        clock[w.end() - 1],
+                    )
+                })
+                .collect(),
+        ))
+    }
+
+    fn at(&self, ms: i32, tolerance: u32) -> Option<&Stamp> {
+        let mut near = self.0.iter().filter(|s| s.1.abs_diff(ms) <= tolerance);
+        let only = near.next()?;
+        near.next().is_none().then_some(only)
+    }
+
+    fn between(&self, left: &Stamp, right: &Stamp, lag: i32) -> Option<&Stamp> {
+        let anchor =
+            |a: &Stamp, b: &Stamp| a.0 == b.0 && a.1.abs_diff(b.1.saturating_add(lag)) <= 120;
+        let mut hits = self
+            .0
+            .windows(3)
+            .filter(|w| anchor(&w[0], left) && anchor(&w[2], right));
+        let [a, mid, b] = hits.next()? else {
+            return None;
+        };
+        (hits.next().is_none()
+            && mid.1.saturating_sub(a.2) >= 120
+            && b.1.saturating_sub(mid.2) >= 100)
+            .then_some(mid)
+    }
+}
+
+fn protected(word: &str, reserved: &[&str]) -> bool {
+    terms::custom(word, reserved)
+        || rx!(r"^(?:no|not|never|cannot|without|none|today|tomorrow|yesterday|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion)$").is_match(word)
+}
+
+fn han(s: &Stamp) -> bool {
+    rx!(r"^\p{Han}$").is_match(&s.0)
+}
+
+fn clipped(old: &str, full: &str, heard: &str) -> bool {
+    full.starts_with(old)
+        && heard.starts_with(old)
+        && (heard == full
+            || (heard.len() + 1 == full.len()
+                && heard.is_ascii()
+                && !terms::established(heard)
+                && (old.len()..full.len()).any(|i| {
+                    full.as_bytes()[i - 1] == full.as_bytes()[i]
+                        && full[..i] == heard[..i]
+                        && full[i + 1..] == heard[i..]
+                })))
+}
+
+fn expand<'a>(base: &Track, i: usize, alt: &Track, live: &'a Track) -> Option<&'a str> {
+    let old = &base.0[i];
+    let a = alt.at(old.1, 60)?;
+    // Zipformer emits words later than the offline CTC decoder.
+    let l = live.at(old.1.saturating_add(280), 180)?;
+    let w = &l.0;
+    let raw = &old.0;
+    let gap = w.len().checked_sub(raw.len())?;
+    if !(2..=5).contains(&gap)
+        || !w.bytes().all(|b| b.is_ascii_lowercase())
+        || l.2.abs_diff(a.2.saturating_add(340)) > 220
+        || !terms::ENGLISH.words.contains(w)
+        || terms::ENGLISH.names.contains(w)
+    {
+        return None;
+    }
+    if a.2.saturating_sub(old.2) >= 180
+        && clipped(raw, w, &a.0)
+        && base
+            .0
+            .get(i + 1)
+            .is_none_or(|next| a.2 < next.1 && !w.ends_with(&next.0))
+    {
+        return Some(w);
+    }
+    let left = base.0.get(i.checked_sub(1)?)?;
+    let right = base.0.get(i + 1)?;
+    (a.0 == *w
+        && old.1 < old.2
+        && old.2.abs_diff(a.2) <= 60
+        && han(left)
+        && han(right)
+        && alt.between(left, right, 0) == Some(a)
+        && live.between(left, right, 180) == Some(l)
+        && (1..=raw.len() - 2).any(|j| raw[..j] == w[..j] && raw[j..] == w[j + gap..]))
+    .then_some(w)
+}
+
+fn missing(left: &Stamp, right: &Stamp, alt: &Track, live: &Track) -> Option<&'static str> {
+    if right.1.saturating_sub(left.2) < 360
+        || [left, right]
+            .iter()
+            .any(|s| !han(s) || "零〇一二两三四五六七八九十百千万亿幺不没别未无勿".contains(&s.0))
+    {
+        return None;
+    }
+    let a = alt.between(left, right, 0)?;
+    let b = live.between(left, right, 180)?;
+    let name = terms::known(&a.0)?;
+    (a.0 == b.0
+        && terms::brand(name)
+        && a.1.abs_diff(b.1.saturating_sub(280)) <= 180
+        && a.2.abs_diff(b.2.saturating_sub(340)) <= 220)
+        .then_some(name)
+}
+
+pub(super) fn restore(text: &mut String, tracks: &[Track], reserved: &[&str]) {
+    let [base, alt, live, ..] = tracks else {
+        return;
+    };
+    if live.0.is_empty() || alt.0.is_empty() || sensitive(text) || super::punctuation::literal(text)
+    {
+        return;
+    }
+    let words: Vec<_> = units(text).collect();
+    if words.len() != base.0.len()
+        || !words
+            .iter()
+            .zip(&base.0)
+            .all(|(m, w)| m.as_str().eq_ignore_ascii_case(&w.0))
+    {
+        return;
+    }
+    for (i, (m, word)) in words.iter().zip(&base.0).enumerate() {
+        if i > 0
+            && let Some(name) = missing(&base.0[i - 1], word, alt, live)
+            && words[i - 1].end() == m.start()
+            && !terms::custom(name, reserved)
+            && !base.0.iter().any(|s| s.0.eq_ignore_ascii_case(name))
+            && !reserved
+                .iter()
+                .any(|s| s.contains(&text[words[i - 1].start()..m.end()]))
+        {
+            let mut probe = text.clone();
+            probe.insert(m.start(), ' ');
+            if super::guard::protected(text, &probe) {
+                probe.replace_range(m.start()..m.start() + 1, name);
+                if let Some(token) = terms::english().find_at(&probe, m.start())
+                    && !terms::literal(&probe, token)
+                {
+                    *text = probe;
+                    return;
+                }
+            }
+        }
+        let raw = m.as_str();
+        if !(4..=16).contains(&m.len())
+            || !raw.bytes().all(|b| b.is_ascii_alphabetic())
+            || !raw[1..].bytes().all(|b| b.is_ascii_lowercase())
+            || (raw != word.0 && m.start() != 0)
+        {
+            continue;
+        }
+        if let Some(new) = expand(base, i, alt, live)
+            && !protected(&word.0, reserved)
+            && !protected(new, reserved)
+            && !terms::literal(text, *m)
+            && terms::english()
+                .find_at(text, m.start())
+                .is_some_and(|t| t.range() == m.range())
+            && !terms::ENGLISH.names.contains(&word.0)
+            && !terms::ENGLISH.acronyms.contains(&word.0)
+            && !base.0.iter().any(|s| s.0 == new)
+            && lexicon::current().canonical(&word.0).is_none()
+            && lexicon::current().canonical(new).is_none_or(|n| n == new)
+        {
+            text.replace_range(m.start() + 1..m.end(), &new[1..]);
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(s: &str, ms: &[u16]) -> Track {
+        let tokens: Vec<_> = s.split('|').map(String::from).collect();
+        let times: Vec<_> = ms.iter().map(|&t| f32::from(t) / 1000.).collect();
+        Track::new(&tokens, &times, 0.).unwrap()
+    }
+
+    fn result(s: &str, tracks: &[Track], reserved: &[&str]) -> String {
+        let mut text = s.to_owned();
+        restore(&mut text, tracks, reserved);
+        text
+    }
+
+    #[test]
+    fn aligns_subwords_to_unpadded_audio() {
+        let tokens = ["用".into(), "gi".into(), "thub".into(), "。".into()];
+        let stamps = Track::new(&tokens, &[1., 1.15, 1.39, 1.51], -1.).unwrap();
+        assert!(stamps.0 == track("用|Git|Hub", &[0, 150, 390]).0);
+        for bad in [&[0.][..], &[0., 1., 0., 2.], &[0., 1., 2., f32::NAN]] {
+            assert!(Track::new(&tokens, bad, 0.).is_none());
+        }
+    }
+
+    #[test]
+    fn requires_both_matching_neighbors_and_the_same_clock() {
+        let mut tracks = [
+            track("用|ra|te|来", &[0, 300, 480, 1000]),
+            track("用|re|late|来", &[0, 300, 480, 1000]),
+            track("用|RE|LATE|来", &[180, 580, 820, 1180]),
+        ];
+        assert_eq!(result("用 rate 来", &tracks, &[]), "用 relate 来");
+        assert_eq!(result("用 rate 来", &tracks[..2], &[]), "用 rate 来");
+        for bad in [
+            track("用|RE|LATE|了", &[180, 580, 820, 1180]),
+            track("用|RE|LATE|来", &[780, 1180, 1420, 1780]),
+            track("用|RA|TE|来", &[180, 580, 820, 1180]),
+        ] {
+            tracks[2] = bad;
+            assert_eq!(result("用 rate 来", &tracks, &[]), "用 rate 来");
+        }
+    }
+
+    #[test]
+    fn preserves_case_literals_and_user_words() {
+        let tracks = [
+            track("Swim", &[200]),
+            track("Swim|ing", &[200, 520]),
+            track("SWIM|MING", &[480, 860]),
+        ];
+        assert_eq!(result("Swim！", &tracks, &[]), "Swimming！");
+        for text in [
+            "SWIM",
+            "SwIm",
+            "“Swim”",
+            "Swim+",
+            "@Swim",
+            "Swim.txt",
+            "Swim2",
+        ] {
+            assert_eq!(result(text, &tracks, &[]), text);
+        }
+        for word in ["swim", "My Swimming"] {
+            assert_eq!(result("Swim", &tracks, &[word]), "Swim");
+        }
+    }
+
+    #[test]
+    fn never_duplicates_the_following_token() {
+        let tracks = [
+            track("walk| way", &[200, 500]),
+            track("walk|way", &[200, 520]),
+            track("WALK|WAY", &[480, 860]),
+        ];
+        assert_eq!(result("walk way", &tracks, &[]), "walk way");
+    }
+
+    #[test]
+    fn inserts_only_an_agreed_brand_inside_a_clear_gap() {
+        let tracks = |a: &str, b: &str| {
+            [
+                track(&format!("{a}|{b}"), &[0, 1000]),
+                track(&format!("{a}|git|hub|{b}"), &[0, 250, 580, 1000]),
+                track(&format!("{a}|GIT|HUB|{b}"), &[180, 530, 900, 1180]),
+            ]
+        };
+        let mut pair = tracks("在", "查");
+        assert_eq!(result("在查", &pair, &[]), "在GitHub查");
+        assert_eq!(result("在，查", &pair, &[]), "在，查");
+        for word in ["GitHub", "在查"] {
+            assert_eq!(result("在查", &pair, &[word]), "在查");
+        }
+        pair[2] = track("在|GIT|LAB|查", &[180, 530, 900, 1180]);
+        assert_eq!(result("在查", &pair, &[]), "在查");
+        for (a, b) in [("发", "送"), ("不", "查"), ("一", "天")] {
+            let text = format!("{a}{b}");
+            assert_eq!(result(&text, &tracks(a, b), &[]), text);
+        }
+    }
+}

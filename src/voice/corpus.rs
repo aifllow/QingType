@@ -32,18 +32,14 @@ impl Sample {
                     let mut baseline = |s: &str| {
                         sample.baseline = join(std::mem::take(&mut sample.baseline), s);
                     };
-                    let alternatives =
-                        if text::terms::protected_edge(&part.prepared, &sample.draft, "") {
-                            baseline(&part.prepared);
-                            vec![]
-                        } else {
-                            let nearby = [text::tail(&sample.draft, 160)];
-                            part.candidates(
-                                prefs,
-                                if prefs.use_context { &nearby } else { &[] },
-                                baseline,
-                            )
-                        };
+                    let alternatives = if part.protected_edge(&sample.draft, "") {
+                        baseline(&part.prepared);
+                        vec![]
+                    } else {
+                        baseline(&part.baseline(prefs));
+                        let nearby = [text::tail(&sample.draft, 160)];
+                        part.candidates(prefs, if prefs.use_context { &nearby } else { &[] })
+                    };
                     sample.raw = join(sample.raw, &part.raw);
                     sample.draft = join(sample.draft, &part.prepared);
                     let offset = sample.draft.len() - part.prepared.len();

@@ -12,16 +12,16 @@ Try typing **我用 Rust 写代码** without switching keyboards. Enter `woyongR
 
 Under **偏好 → 外观**, pick [Prism](docs/media/prism.webp), [Pulse](docs/media/pulse.webp) or [Orbit](docs/media/orbit.webp). Type in the preview to see it respond. You can adjust light and dark mode separately.
 
-The Rust engine reuses decoded syllables while you type. Dictation runs in its own local process. The [benchmarks](docs/verification.md) distinguish shipping features from our [experimental Transformer reranker](docs/training.md).
+The Rust engine reuses decoded syllables while you type. While you keep talking, QingType can review the previous phrase locally. It checks where an English word fell in the recording before filling in a missing sound. The [benchmarks](docs/verification.md) distinguish shipping features from our [experimental Transformer reranker](docs/training.md).
 
 ## Install
 
 The package targets **Ubuntu 26.04 x86-64 with GNOME and IBus**. The interface is in Chinese. If you previously ran `./install`, run `./install --detach` from the 1.8 source tree before installing the system package. It keeps your settings and models.
 
-Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.10.0/qingtype_1.10.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.10.0/qingtype_1.10.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
+Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.11.0/qingtype_1.11.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.11.0/qingtype_1.11.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
 
 ```sh
-sha256sum -c qingtype_1.10.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.10.0_amd64.deb
+sha256sum -c qingtype_1.11.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.11.0_amd64.deb
 ```
 
 Open **轻言 · QingType**, click **启用轻言** and pick QingType in the top bar. Sign out and back in if it hasn't appeared. The keyboard needs no model downloads.

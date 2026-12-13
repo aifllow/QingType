@@ -1,5 +1,5 @@
 mod repair;
-use super::super::{Choice, Reading, Span, protected, sentence::quantities_match};
+use super::super::{Choice, Reading, Span, markers, protected, sentence::quantities_match};
 use super::{Layer, Linear, Norm};
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
 
@@ -236,11 +236,21 @@ impl Step {
         super::logsumexp(&boundary)
     }
 
-    fn generate(&mut self, prefix: &str, sounds: &[&str]) -> Beam {
-        if self.cache.prefix != prefix || self.cache.nodes.len() > 168 {
+    fn prepare(&mut self, prefix: &str) {
+        if self.cache.prefix != prefix || self.cache.nodes.len() > 300 {
             self.clear();
             self.cache.prefix = prefix.to_owned();
         }
+        if self.cache.nodes.is_empty() {
+            self.cache.states.reserve_exact(WIDTH * 512);
+            for kv in &mut self.cache.past {
+                kv.reserve_exact(2 * WIDTH * 512);
+            }
+        }
+    }
+
+    fn generate(&mut self, prefix: &str, sounds: &[&str]) -> Beam {
+        self.prepare(prefix);
         let shared = self
             .cache
             .history
@@ -322,6 +332,20 @@ impl Step {
                 .map(|(w, _)| w.as_str())
                 .filter(|w| !native.contains(w)),
         );
+        let mut joined = Vec::new();
+        if n >= 5
+            && let Some((best, _)) = generated.first()
+        {
+            for source in native.iter().take(3) {
+                if let Some(text) = splice(source, best)
+                    && !words.contains(&text.as_str())
+                    && !joined.contains(&text)
+                {
+                    joined.push(text);
+                }
+            }
+        }
+        words.extend(joined.iter().map(String::as_str));
         let paths = self.states(prefix, &words);
         let mut pool = Vec::new();
         for (i, (&w, path)) in words.iter().zip(paths).enumerate() {
@@ -339,7 +363,9 @@ impl Step {
         }
         let base = pool[0].1;
         pool.sort_by(|a, b| b.1.total_cmp(&a.1));
-        if !confident(original, pool[0].0, pool[0].1 - base) {
+        if !confident(original, pool[0].0, pool[0].1 - base)
+            && !consensus(original, &pool, base, &joined)
+        {
             let at = pool.iter().position(|x| x.0 == original).unwrap();
             pool[..=at].rotate_right(1);
         }
@@ -388,8 +414,32 @@ fn entire(choice: &Choice, n: usize) -> bool {
     }
 }
 
+// Keep the native prefix and try the beam's last differing syllable.
+fn splice(source: &str, best: &str) -> Option<String> {
+    let mut changes = source
+        .char_indices()
+        .rev()
+        .zip(best.chars().rev())
+        .filter(|((_, c), d)| c != d);
+    let ((cut, before), after) = changes.next()?;
+    changes.next()?;
+    let mut text = source.to_owned();
+    text.replace_range(cut..cut + before.len_utf8(), after.encode_utf8(&mut [0; 4]));
+    Some(text)
+}
+
+fn same_negation(a: &str, b: &str) -> bool {
+    fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+        crate::text::rx!(r"不要|禁止|[不没别未无勿莫]")
+            .find_iter(text)
+            .map(|m| (m.start(), m.as_str()))
+    }
+    words(a).eq(words(b))
+}
+
 fn confident(original: &str, next: &str, gain: f32) -> bool {
-    if gain < 0.1 || !quantities_match(original, next, gain < 2.) {
+    if gain < 0.1 || !quantities_match(original, next, gain < 2.) || !same_negation(original, next)
+    {
         return false;
     }
     let before = protected(original);
@@ -401,6 +451,37 @@ fn confident(original: &str, next: &str, gain: f32) -> bool {
                 .into_iter()
                 .filter(keep)
                 .eq(after.into_iter().filter(keep))
+}
+
+fn consensus(original: &str, pool: &[(&str, f32)], base: f32, joined: &[String]) -> bool {
+    let (best, score) = pool[0];
+    if score - base < 4.
+        || !quantities_match(original, best, true)
+        || !same_negation(original, best)
+    {
+        return false;
+    }
+    for m in markers().find_iter(original) {
+        if best.get(m.range()) != Some(m.as_str()) {
+            return false;
+        }
+    }
+    fn marks(text: &str) -> impl Iterator<Item = (usize, &str)> {
+        markers().find_iter(text).map(|m| (m.start(), m.as_str()))
+    }
+    let mut support = 0;
+    for (i, &(text, value)) in pool.iter().enumerate() {
+        if score - value >= 3. {
+            continue;
+        }
+        if !marks(best).eq(marks(text)) {
+            return false;
+        }
+        if !joined.iter().any(|w| w == text) && !pool[..i].iter().any(|(w, _)| *w == text) {
+            support += 1;
+        }
+    }
+    support >= 3
 }
 
 fn readings(raw: &[u8], chars: &HashMap<char, usize>) -> Option<HashMap<String, Vec<(char, f32)>>> {
@@ -454,6 +535,115 @@ fn readings(raw: &[u8], chars: &HashMap<char, usize>) -> Option<HashMap<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_new_combination_needs_scoring() {
+        assert_eq!(
+            splice("那家店开们了", "哪家店开门了").as_deref(),
+            Some("那家店开门了")
+        );
+        assert_eq!(splice("那家店开门了", "那家店开们了"), None);
+        assert_eq!(splice("那家店开门了", "那家店开门了"), None);
+    }
+
+    #[test]
+    fn suffix_variants_cannot_introduce_a_negation() {
+        for (original, pool) in [
+            (
+                "李梅来上班",
+                [("李没来上班", 9.), ("李没来上斑", 8.), ("李没来上搬", 7.)],
+            ),
+            (
+                "先补发文件",
+                [("先不发文件", 9.), ("先不发文健", 8.), ("先不发文建", 7.)],
+            ),
+            (
+                "明天我美时间",
+                [
+                    ("明天我没时间", 9.),
+                    ("明天我没实践", 8.),
+                    ("明天我没事件", 7.),
+                ],
+            ),
+        ] {
+            assert!(!confident(original, pool[0].0, 90.));
+            assert!(!consensus(original, &pool, -90., &[]));
+        }
+    }
+
+    #[test]
+    fn weak_duplicate_or_spliced_endings_do_not_count_as_support() {
+        let mut pool = [
+            ("明天去吃早餐", 9.),
+            ("名天去吃早餐", 3.),
+            ("明天去吃早蚕", -40.),
+            ("明天去吃枣餐", -60.),
+        ];
+        let (original, base) = pool[1];
+        assert!(!consensus(original, &pool, base, &[]));
+        pool[2].1 = 8.;
+        pool[3].1 = 6.;
+        assert!(!consensus(original, &pool, base, &[]));
+        pool[3].1 = 7.;
+        assert!(consensus(original, &pool, base, &[]));
+        assert!(!consensus(original, &pool, base, &["明天去吃枣餐".into()]));
+        pool[3].0 = pool[2].0;
+        assert!(!consensus(original, &pool, base, &[]));
+    }
+
+    #[test]
+    fn protected_insertions_need_a_clear_margin_and_matching_positions() {
+        let mut pool = [
+            ("我想上午开会", 9.),
+            ("我想上午开汇", 8.),
+            ("我想上午开惠", 7.),
+            ("我想尚武开会", 3.),
+        ];
+        let original = pool[3].0;
+        assert!(consensus(original, &pool, 3., &[]));
+        assert!(!consensus(original, &pool, 6., &[]));
+        assert!(!consensus(original, &pool[..2], 3., &[]));
+        pool[2].0 = "我上午想开会";
+        assert!(!consensus(original, &pool, 3., &[]));
+        let pool = [
+            ("他连上午先网", 9.),
+            ("他连上午先往", 8.),
+            ("他连上午先王", 7.),
+            ("他连上无线网", 6.5),
+        ];
+        let original = "他连上吴现网";
+        assert!(!consensus(original, &pool, 3., &[]));
+    }
+
+    #[test]
+    fn repairs_can_keep_a_negation_but_never_move_it() {
+        assert!(confident("先不发文建", "先不发文件", 3.));
+        let pool = [
+            ("他不补发文件", 9.),
+            ("他不补发文健", 8.),
+            ("他不补发文建", 7.),
+        ];
+        let original = "他补不发文件";
+        assert!(!confident(original, pool[0].0, 90.));
+        assert!(!consensus(original, &pool, -90., &[]));
+    }
+
+    #[test]
+    fn agreement_cannot_erase_an_existing_marker_or_quantity() {
+        let pool = [
+            ("明天去吃早餐", 9.),
+            ("明天去吃早蚕", 8.),
+            ("明天去吃枣餐", 7.),
+        ];
+        for original in [
+            "明天不吃早餐",
+            "明天三点出发",
+            "昨天去吃早餐",
+            "明天只能选三",
+        ] {
+            assert!(!consensus(original, &pool, 0., &[]));
+        }
+    }
 
     #[test]
     fn uncertainty_may_not_erase_units_or_reverse_intent() {

@@ -1,10 +1,10 @@
-use super::{RATE, Segment, decode::decode, guard, punctuation};
+use super::{RATE, Segment, decode::decode, guard, punctuation, timeline};
 use crate::convert::simplified;
 use crate::text::{
     head, lexicon, rx as re, tail,
     terms::{self, custom, english, known, literal, near},
 };
-use sherpa_onnx::OfflineRecognizer;
+use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerResult};
 use similar::{Algorithm, DiffTag, capture_diff_slices, get_diff_ratio};
 
 #[path = "consensus.rs"]
@@ -213,15 +213,20 @@ fn vocabulary(text: &str, other: &str, local: &str, reserved: &[&str]) -> String
 }
 
 impl Segment {
+    pub(super) fn baseline(&self, prefs: &crate::config::Settings) -> String {
+        crate::text::with_reserved(prefs, |reserved| {
+            vocabulary(&self.prepared, &self.alternate, &self.local, reserved)
+        })
+    }
+
     pub(super) fn candidates(
         &mut self,
         prefs: &crate::config::Settings,
         nearby: &[&str],
-        baseline: impl FnOnce(&str),
     ) -> Vec<crate::text::rank::Decision> {
         crate::text::with_reserved(prefs, |reserved| {
+            timeline::restore(&mut self.prepared, &self.timeline, reserved);
             self.prepared = vocabulary(&self.prepared, &self.alternate, &self.local, reserved);
-            baseline(&self.prepared);
             let readings = [
                 self.alternate.as_str(),
                 self.local.as_str(),
@@ -233,40 +238,47 @@ impl Segment {
     }
 
     pub(super) fn prepare(&mut self, prefs: &crate::config::Settings, nearby: &[&str]) {
-        let choices = self.candidates(prefs, nearby, |_| {});
+        let choices = self.candidates(prefs, nearby);
         if let Some(model) = &lexicon::current().model {
             model.rewrite(&mut self.prepared, &choices);
         }
+        self.timeline = Vec::new();
         self.alternate = String::new();
         self.local = String::new();
     }
+}
+
+pub(super) struct Heard {
+    first: OfflineRecognizerResult,
+    early: Option<OfflineRecognizerResult>,
+}
+
+pub(super) fn listen(model: &OfflineRecognizer, samples: &[f32], parallel: bool) -> Option<Heard> {
+    std::thread::scope(|scope| {
+        let job = if parallel {
+            std::thread::Builder::new()
+                .spawn_scoped(scope, || decode(model, samples, Some(super::overlap::PAD)))
+                .ok()
+        } else {
+            None
+        };
+        let first = decode(model, samples, Some(RATE))?;
+        let early = job.and_then(|j| j.join().ok().flatten());
+        Some(Heard { first, early })
+    })
 }
 
 pub(super) fn correct(
     model: &OfflineRecognizer,
     samples: &[f32],
     smart: bool,
-    speculate: bool,
+    live: &str,
+    Heard { first, early }: Heard,
+    clip: super::overlap::Clip,
 ) -> Option<Segment> {
-    let alternate = |audio: &[f32]| {
-        decode(model, audio, Some(RATE * 16 / 100))
-            .map(|r| r.text)
-            .unwrap_or_default()
-    };
-    // On likely mixed speech, start the independent padded stream early. Its
-    // result is used under exactly the same conditions as the serial path.
-    let (first, early) = std::thread::scope(|scope| {
-        let job = if smart && speculate {
-            std::thread::Builder::new()
-                .spawn_scoped(scope, || alternate(samples))
-                .ok()
-        } else {
-            None
-        };
-        let first = decode(model, samples, Some(RATE));
-        (first, job.and_then(|j| j.join().ok()))
-    });
-    let first = first?;
+    let alternate = |audio: &[f32]| decode(model, audio, Some(super::overlap::PAD));
+    let crop = |audio: &[f32]| alternate(audio).map(|r| r.text).unwrap_or_default();
+    let mixed = live.bytes().any(|b| b.is_ascii_alphabetic());
     let raw = first.text;
     if raw.is_empty() {
         return None;
@@ -280,56 +292,73 @@ pub(super) fn correct(
     let times = first.timestamps.as_deref().unwrap_or(&[]);
     let mut draft = punctuation::pauses(&raw, &first.tokens, times);
     let ambiguous = re!(r"(^|[，。！？；])(千万|一定|可|请|也|先)被\p{Han}{3}").is_match(&raw);
+    let needs_vote = unknown(&raw) || ambiguous;
+    let timing = mixed
+        && !english()
+            .find_iter(live)
+            .map(|m| m.as_str().to_ascii_lowercase())
+            .eq(english()
+                .find_iter(&raw)
+                .map(|m| m.as_str().to_ascii_lowercase()));
+    let mut timeline = Vec::new();
     let mut second = String::new();
     let mut local = String::new();
-    if unknown(&raw) || ambiguous {
-        second = early.unwrap_or_else(|| alternate(samples));
-        if first.tokens.len() == times.len() && first.tokens.concat() == raw {
-            if ambiguous && !raw.contains('了') && raw.replacen('被', "别", 1) == second {
-                let tail = 2 * RATE / 5;
-                let mean = |s: &[f32]| s.iter().map(|f| f.abs()).sum::<f32>() / s.len() as f32;
-                if samples.len() > tail
-                    && times
-                        .last()
-                        .is_some_and(|t| samples.len() as f32 / RATE as f32 - (t - 1.) >= 0.8)
-                    && 2. * mean(&samples[samples.len() - tail..]) < mean(samples)
-                    && alternate(&samples[..samples.len() - tail]) == second
-                {
-                    draft = second.clone();
-                }
+    if (needs_vote || timing)
+        && let Some(other) = early.or_else(|| alternate(samples))
+    {
+        if mixed
+            && let Some(main) = timeline::Track::new(&first.tokens, times, -1.)
+            && let Some(alt) = timeline::Track::new(
+                &other.tokens,
+                other.timestamps.as_deref().unwrap_or(&[]),
+                -(super::overlap::PAD as f32 / RATE as f32),
+            )
+        {
+            timeline = vec![main, alt];
+        }
+        if needs_vote {
+            second = other.text;
+        }
+    }
+    if needs_vote && first.tokens.len() == times.len() && first.tokens.concat() == raw {
+        if ambiguous && !raw.contains('了') && raw.replacen('被', "别", 1) == second {
+            let tail = 2 * RATE / 5;
+            let mean = |s: &[f32]| s.iter().map(|f| f.abs()).sum::<f32>() / s.len() as f32;
+            if samples.len() > tail
+                && times
+                    .last()
+                    .is_some_and(|t| samples.len() as f32 / RATE as f32 - (t - 1.) >= 0.8)
+                && 2. * mean(&samples[samples.len() - tail..]) < mean(samples)
+                && crop(&samples[..samples.len() - tail]) == second
+            {
+                draft = second.clone();
             }
-            if skeleton(&raw) == skeleton(&second) {
-                for (a, b) in english().find_iter(&raw).zip(english().find_iter(&second)) {
-                    if literal(&raw, a)
-                        || known(a.as_str()).is_some()
-                        || restored(
-                            &lexicon::current(),
-                            &a.as_str().to_ascii_lowercase(),
-                            &b.as_str().to_ascii_lowercase(),
-                        )
-                        .is_some()
-                    {
-                        continue;
-                    }
-                    if a.len() < 2 || b.len() < 4 || a.len() > 16 || b.len() > 16 {
-                        continue;
-                    }
-                    let mut offset = 0;
-                    if let Some(i) = first.tokens.iter().position(|w| {
-                        offset += w.len();
-                        offset > a.start()
-                    }) {
-                        let center = ((times[i] - 1.) * RATE as f32) as usize;
-                        if center <= samples.len() {
-                            let window = &samples[center.saturating_sub(2 * RATE)
-                                ..(center + 2 * RATE).min(samples.len())];
-                            local = if window.len() == samples.len() {
-                                second.clone()
-                            } else {
-                                alternate(window)
-                            };
-                            break;
-                        }
+        }
+        if skeleton(&raw) == skeleton(&second) {
+            for (a, b) in english().find_iter(&raw).zip(english().find_iter(&second)) {
+                if literal(&raw, a)
+                    || known(a.as_str()).is_some()
+                    || restored(
+                        &lexicon::current(),
+                        &a.as_str().to_ascii_lowercase(),
+                        &b.as_str().to_ascii_lowercase(),
+                    )
+                    .is_some()
+                {
+                    continue;
+                }
+                if a.len() < 2 || b.len() < 4 || a.len() > 16 || b.len() > 16 {
+                    continue;
+                }
+                let mut offset = 0;
+                if let Some(i) = first.tokens.iter().position(|w| {
+                    offset += w.len();
+                    offset > a.start()
+                }) {
+                    let center = ((times[i] - 1.) * RATE as f32) as usize;
+                    if center <= samples.len() {
+                        local = clip.read(center, samples, &second, crop);
+                        break;
                     }
                 }
             }
@@ -340,6 +369,7 @@ pub(super) fn correct(
         prepared: draft,
         alternate: second,
         local,
+        timeline,
         ..Segment::default()
     })
 }

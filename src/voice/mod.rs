@@ -30,7 +30,9 @@ mod decode;
 mod draft;
 mod evidence;
 mod guard;
+mod overlap;
 mod punctuation;
+mod timeline;
 
 pub use decode::{transcribe, worker};
 pub use punctuation::repair;
@@ -102,6 +104,8 @@ struct Segment {
     alternate: String,
     local: String,
     live: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    timeline: Vec<timeline::Track>,
     forced: bool,
 }
 
@@ -350,9 +354,23 @@ impl Segment {
         text
     }
 
+    fn protected_edge(&self, before: &str, after: &str) -> bool {
+        let guard = |s| text::terms::protected_edge(s, before, after);
+        if guard(&self.prepared) {
+            return true;
+        }
+        if self.timeline.is_empty() || before.is_empty() && after.is_empty() {
+            return false;
+        }
+        // A missing brand can introduce the first English token in a quoted span.
+        let mut probe = self.prepared.clone();
+        timeline::restore(&mut probe, &self.timeline, &[]);
+        probe != self.prepared && guard(&probe)
+    }
+
     fn protected(&self, earlier: &[Segment], before: &str, after: &str) -> bool {
-        let guard = |left: &str| text::terms::protected_edge(&self.prepared, left, after);
-        guard(before) || !earlier.is_empty() && guard(&Self::assemble(earlier, true))
+        self.protected_edge(before, after)
+            || !earlier.is_empty() && self.protected_edge(&Self::assemble(earlier, true), after)
     }
 }
 
@@ -557,5 +575,80 @@ impl Session {
                 notice,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn missing_brand() -> Segment {
+        let track = |tokens: &[&str], times: &[f32]| {
+            let tokens: Vec<_> = tokens.iter().map(|t| t.to_string()).collect();
+            timeline::Track::new(&tokens, times, 0.).unwrap()
+        };
+        Segment {
+            raw: "在查".into(),
+            prepared: "在查".into(),
+            timeline: vec![
+                track(&["在", "查"], &[0., 1.]),
+                track(&["在", "git", "hub", "查"], &[0., 0.25, 0.58, 1.]),
+                track(&["在", "GIT", "HUB", "查"], &[0.18, 0.53, 0.9, 1.18]),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn first_brand_respects_quotes_in_the_input_field() {
+        let part = missing_brand();
+        assert!(part.protected(&[], "请原样写「", ""));
+        assert!(part.protected(&[], "请原样写“", "”"));
+        assert!(!part.protected(&[], "我", ""));
+        assert_eq!(part.prepared, part.raw);
+    }
+
+    #[test]
+    fn corpus_counts_timeline_edits_against_the_unmodified_draft() {
+        let input = [
+            Message::Segment {
+                end: 1,
+                part: missing_brand(),
+            },
+            Message::Done(false, vec![]),
+        ]
+        .map(|m| serde_json::to_string(&m).unwrap())
+        .join("\n");
+        let prefs = Settings::default();
+        let sample = corpus::Sample::read(&mut input.as_bytes(), &prefs).unwrap();
+        assert!(!sample.result(None, &prefs).contains("GitHub"));
+        assert!(sample.draft.contains("GitHub"));
+    }
+
+    #[test]
+    fn split_quotes_block_brand_insertion_in_live_and_batch_decoding() {
+        let first = Segment {
+            prepared: "请原样写「。".into(),
+            forced: true,
+            ..Default::default()
+        };
+        let part = missing_brand();
+        assert!(part.protected(std::slice::from_ref(&first), "", ""));
+        let mut input = vec![];
+        for msg in [
+            Message::Segment {
+                end: 1,
+                part: first,
+            },
+            Message::Segment { end: 2, part },
+            Message::Done(false, vec![]),
+        ] {
+            serde_json::to_writer(&mut input, &msg).unwrap();
+            input.push(b'\n');
+        }
+        let prefs = Settings::default();
+        let sample = corpus::Sample::read(&mut input.as_slice(), &prefs).unwrap();
+        assert_eq!(sample.draft, "请原样写「在查");
+        assert!(!sample.result(None, &prefs).contains("GitHub"));
     }
 }

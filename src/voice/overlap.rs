@@ -1,0 +1,154 @@
+use super::{RATE, decode::decode};
+use sherpa_onnx::OfflineRecognizer;
+use std::{
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+};
+
+const RADIUS: usize = RATE * 2;
+pub(super) const PAD: usize = RATE * 16 / 100;
+
+// Even a discarded preview holds its slot until inference finishes.
+pub(super) fn speculate<'s, T: Send + 's>(
+    scope: &'s thread::Scope<'s, '_>,
+    task: impl FnOnce() -> T + Send + 's,
+) -> Option<thread::ScopedJoinHandle<'s, T>> {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            BUSY.store(false, Ordering::Release);
+        }
+    }
+    if BUSY.swap(true, Ordering::Acquire) {
+        return None;
+    }
+    let slot = Slot;
+    thread::Builder::new()
+        .spawn_scoped(scope, move || {
+            let _slot = slot;
+            task()
+        })
+        .ok()
+}
+
+#[derive(Default)]
+pub(super) struct Clip<'s> {
+    onset: Option<usize>,
+    job: Option<(usize, thread::ScopedJoinHandle<'s, Option<String>>)>,
+}
+
+impl<'s> Clip<'s> {
+    pub fn align(&mut self, tokens: &[String], times: &[f32]) {
+        if tokens.len() != times.len() {
+            self.onset = None;
+            return;
+        }
+        self.onset = tokens.iter().zip(times).find_map(|(word, &time)| {
+            (word.bytes().any(|b| b.is_ascii_alphabetic()) && (0.0..=21.).contains(&time))
+                .then(|| ((time - 0.28) * RATE as f32).round() as usize)
+        });
+    }
+
+    pub fn start(
+        &mut self,
+        scope: &'s thread::Scope<'s, '_>,
+        asr: &Arc<OfflineRecognizer>,
+        audio: &[f32],
+    ) {
+        if self.job.is_some() {
+            return;
+        }
+        let Some(center) = self.onset else { return };
+        if center + RADIUS > audio.len() {
+            return;
+        }
+        let window = audio[bounds(center, audio.len())].to_vec();
+        let asr = asr.clone();
+        self.job = speculate(scope, move || {
+            decode(&asr, &window, Some(PAD)).map(|r| r.text)
+        })
+        .map(|job| (center, job));
+    }
+
+    pub fn read(
+        self,
+        center: usize,
+        audio: &[f32],
+        alternate: &str,
+        decode: impl FnOnce(&[f32]) -> String,
+    ) -> String {
+        let span = self.window(center, audio.len());
+        if span.len() == audio.len() {
+            return alternate.to_owned();
+        }
+        if let Some((at, job)) = self.job
+            && bounds(at, audio.len()) == span
+            && let Ok(Some(value)) = job.join()
+        {
+            return value;
+        }
+        decode(&audio[span])
+    }
+
+    fn window(&self, center: usize, len: usize) -> Range<usize> {
+        let aligned = self.onset.filter(|&t| {
+            t.abs_diff(center) <= RATE * 18 / 100 && t + RADIUS < len && center + RADIUS < len
+        });
+        bounds(aligned.unwrap_or(center), len)
+    }
+}
+
+fn bounds(center: usize, len: usize) -> Range<usize> {
+    center.saturating_sub(RADIUS)..(center + RADIUS).min(len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn discarded_work_holds_the_only_speculative_slot() {
+        thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let job = speculate(scope, move || rx.recv().unwrap()).unwrap();
+            assert!(speculate(scope, || ()).is_none());
+            tx.send(()).unwrap();
+            job.join().unwrap();
+            speculate(scope, || ()).unwrap().join().unwrap();
+        });
+    }
+
+    #[test]
+    fn prefetch_and_replay_select_the_same_samples() {
+        thread::scope(|scope| {
+            let mut clip = Clip::default();
+            clip.align(&["说".into(), " words".into()], &[0.2, 3.28]);
+            assert_eq!(clip.window(3 * RATE + 80, 7 * RATE), RATE..5 * RATE);
+            let audio = vec![0.; 7 * RATE];
+            clip.job = Some((3 * RATE, scope.spawn(|| Some("ready".into()))));
+            assert_eq!(clip.read(3 * RATE + 80, &audio, "", |_| panic!()), "ready");
+        });
+    }
+
+    #[test]
+    fn revised_onset_and_short_utterances_cannot_reuse_an_old_clip() {
+        thread::scope(|scope| {
+            let clip = Clip {
+                onset: Some(3 * RATE),
+                job: Some((3 * RATE, scope.spawn(|| Some("stale".into())))),
+            };
+            assert_eq!(
+                clip.read(4 * RATE, &vec![0.; 7 * RATE], "", |_| "fresh".into()),
+                "fresh"
+            );
+            assert_eq!(
+                Clip::default().read(RATE, &vec![0.; 2 * RATE], "full", |_| panic!()),
+                "full"
+            );
+        });
+    }
+}
