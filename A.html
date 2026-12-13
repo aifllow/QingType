@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Ubuntu 中文输入法。全拼、小鹤双拼与英文混打，支持离线听写。三个外观，按需下载模型。"><title>轻言 · QingType — 流光</title><link rel="stylesheet" href="theme.css">
+<body class="A"><nav><a href="index.html">轻言 · QingType</a><a href="A.html">流光</a><a href="B.html">声场</a><a href="C.html">日常</a></nav>
+<main><video aria-label="轻言 1.10.0，48 秒演示" id="movie" controls playsinline preload="metadata" poster="A.png" src="A.mp4"></video>
+<div class="row"><button id="watch">▶　看 48 秒短片</button><a class="get" href="#install">下载 Ubuntu 版 ↓</a><a href="https://github.com/aifllow/QingType">GitHub ↗</a></div>
+<div class="chapters" aria-label="选择章节"></div>
+<header><h1 class="big">写到 Rust，接着打。</h1><p>小鹤双拼、全拼，怎么顺手怎么来。</p></header>
+<section><article><div><small>01　/　中英混打</small><h2>一句话，少切两次。</h2><p>用小鹤双拼敲 <code>woysRustxpddma</code>，按空格。<strong>我用 Rust 写代码</strong>，大写的 R 和两边的空格都在。</p></div><img loading="lazy" src="type.webp" alt="轻言 · 中英混打"></article><article><div><small>02　/　全拼纠错</small><h2>别急着从头再来。</h2><p>多敲一个 f，看看候选里有没有你要的整句。两版都开启拼写建议和语境选词，回放 200 句错拼，1.9 有 35 句能在前五找到，1.10 有 76 句。</p></div><img loading="lazy" src="typo.webp" alt="轻言 · 全拼纠错"></article><article><div><small>03　/　离线听写</small><h2>腾不出手，按住 F8 说。</h2><p>装好离线听写，松手先看预览。说到 GitHub，轻言会核对多次识别的拼写。按空格确认，按 Esc 放弃。识别在电脑里完成。</p></div><img loading="lazy" src="voice.webp" alt="轻言 · 离线听写"></article><article><div><small>04　/　个人短语</small><h2>「稍后发给你」，今天回了几遍？</h2><p>在「词库」里把它存成 <code>shfg</code>。下次敲四个字母，按一下空格。也可以给常用地址和会议链接留一组简码。</p></div><img loading="lazy" src="words.webp" alt="轻言 · 个人短语"></article><article><div><small>05　/　本机学习</small><h2>「我在背」和「我在听」，差了一个字。</h2><p>应用能回传修改时，开启共享学习，反复纠正过的同音词会在熟悉的语境中靠前。个人习惯留在电脑里，随时可以忘记。</p></div><img loading="lazy" src="learn.webp" alt="轻言 · 本机学习"></article></section>
+<div class="bench"><h2>每按一个键，要等多久？</h2><p>Rust 引擎沿用算好的音节，识别语音另开进程。词库在后台准备，手上这一句可以接着打。</p>
+<div class="pair"><a href="https://github.com/aifllow/QingType/blob/main/docs/verification.md"><img src="speed.webp" alt="单机三轮每轮 4745 键的 P95 中位数为 3.66 毫秒"><strong>看性能、准确率和误改 ↗</strong></a><a href="https://github.com/aifllow/QingType/blob/main/docs/training.md"><img src="research.webp" alt="自研小型 Transformer 选词实验，安装包没有启用"><strong>看自研排序模型怎样选词 ↗</strong></a></div></div>
+<div class="skins"><h2>想换个颜色？</h2><p>流光、声场、日常都在「偏好 → 外观」里。选一款，打几个字，看看喜欢哪一种。</p><div class="triplet"><a href="A.html"><img src="prism.webp" alt="流光试打页">流光</a><a href="B.html"><img src="pulse.webp" alt="声场试打页">声场</a><a href="C.html"><img src="orbit.webp" alt="日常试打页">日常</a></div></div>
+<aside id="install"><small>Ubuntu 26.04　·　GNOME　·　IBus　·　x86-64</small><h2>装好轻言，试着打一句。</h2><p>下载 .deb 和校验文件。校验后用 APT 安装，它会补齐运行依赖。打开轻言，点「启用轻言」。只打字就装到这里。想用听写，再到「组件」里选。</p><a class="cta" href="https://github.com/aifllow/QingType/releases/download/v1.10.0/qingtype_1.10.0_amd64.deb">下载轻言 1.10.0 ↓</a>　<a href="https://github.com/aifllow/QingType/blob/main/README.md#安装">校验与安装 ↗</a></aside></main>
+<footer><span>轻言 · QingType　/　<a href="https://github.com/aifllow/QingType/blob/main/LICENSE">GPLv3+</a></span><a href="https://github.com/aifllow/QingType/blob/main/docs/guide.md">使用指南 ↗</a></footer>
+<script>
+const v=document.querySelector('video'),w=document.querySelector('#watch'),nav=document.querySelector('.chapters');
+document.querySelector('nav a[href="A.html"]').setAttribute('aria-current','page');
+w.onclick=()=>v.paused?v.play():v.pause();v.onplaying=()=>w.textContent='Ⅱ　暂停播放';v.onpause=()=>w.textContent=v.ended?'↻　重新播放':'▶　继续播放';
+if(new URLSearchParams(location.search).has("watch")&&!matchMedia("(prefers-reduced-motion: reduce)").matches){v.muted=true;v.play().catch(()=>{});}
+for(const [start,title] of [[3,'混输'],[8.5,'听写'],[17.5,'短语'],[20.6,'错键'],[25.5,'习惯'],[30.5,'性能'],[35.5,'模型实验'],[41.5,'安装']]){
+const b=document.createElement('button');b.textContent=title;b.onclick=()=>{v.currentTime=start+.23;v.play();v.scrollIntoView({block:'center'})};nav.append(b)}
+</script></body></html>
