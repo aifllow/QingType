@@ -48,3 +48,16 @@ bzcat dist/cmn_sentences_detailed.tsv.bz2 | "$train" prepare dist/dict /dev/null
 - 参考 [TinyBERT](https://arxiv.org/abs/1909.10351) 做教师对照。本实验只使用最终选择，未蒸馏中间层。
 - 参考 [GeneInput](https://aclanthology.org/2024.findings-acl.218/) 和 [Gboard 新词发现](https://research.google/blog/improving-gboard-language-models-via-private-federated-analytics/)，把[实际上屏结果](../examples/ready.rs)和[公共新词审核](trends.md)分开。个人纠正只留本机。
 - [Apple 语音专名研究](https://machinelearning.apple.com/research/retrieval-asr)给了听写另一条思路。轻言结合附近出现的名称、同位置的识别结果与词库核对拼写。相同模型的重复结果只算一次。
+
+## 逐键对照
+
+[实验重排器](../src/keyboard/neural.rs)读取 [MSIME 的 25M 权重](https://github.com/metasequoiaime/chinese-ime-lm)。它把候选的相同前缀合并，只在各自的前文上计算注意力。一次按键内完成排序，看到候选后位置不再变动。
+
+把上游 `sentence-model.safetensors` 放进单独的测试目录，保留上游的 LICENSE 和 NOTICE。加载时检查文件摘要和 x86-64 AVX-VNNI 支持。评测工具会打印实际使用的模型，明确请求实验模型而未加载时退出。
+
+```sh
+QINGTYPE_MSIME=1 cargo run --features experimental-msime --release --locked --example ready -- \
+  --context dist/msime --spelling dist/spelling.json --details dist/full.tsv
+```
+
+这项实验替换默认语境模型，只对 5 至 12 个完整音节的等长候选排序。短词和拼写纠错不会得到默认语境模型的补充打分。比较时同时检查短句、长句、按键耗时、进程峰值内存和一次空格上屏率。权重不随安装程序下载。

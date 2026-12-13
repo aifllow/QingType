@@ -2,6 +2,8 @@ mod editing;
 mod ime;
 mod learning;
 mod mixed;
+#[cfg(feature = "experimental-msime")]
+mod neural;
 mod pinyin;
 mod semantic;
 mod sentence;
@@ -159,8 +161,46 @@ pub struct Composer {
     decoder: Decoder,
     memory: Memory,
     spelling: Option<Spelling>,
-    model: Option<Model>,
+    ranking: Ranking,
     sentences: Option<sentence::Sentences>,
+}
+
+enum Ranking {
+    Off,
+    Uer(Box<Model>),
+    #[cfg(feature = "experimental-msime")]
+    Msime(Box<neural::Neural>),
+}
+
+impl Ranking {
+    fn load(folder: &Path, enabled: bool) -> Self {
+        if !enabled || !folder.is_dir() {
+            return Self::Off;
+        }
+        #[cfg(feature = "experimental-msime")]
+        if std::env::var_os("QINGTYPE_MSIME").is_some_and(|v| v == "1")
+            && let Some(ranker) = neural::Neural::load(&folder.join("sentence-model.safetensors"))
+        {
+            return Self::Msime(Box::new(ranker));
+        }
+        Model::load(folder).map_or(Self::Off, |m| Self::Uer(Box::new(m)))
+    }
+
+    fn uer(&self) -> Option<&Model> {
+        if let Self::Uer(model) = self {
+            Some(model)
+        } else {
+            None
+        }
+    }
+
+    fn width(&self) -> u32 {
+        match self {
+            #[cfg(feature = "experimental-msime")]
+            Self::Msime(_) => 9,
+            _ => PAGE as u32,
+        }
+    }
 }
 
 impl Composer {
@@ -169,10 +209,7 @@ impl Composer {
     }
 
     fn open(prefs: Settings, data: &Path) -> Result<Self, String> {
-        let context = data.join("runtime/context");
-        let model = (prefs.semantic && context.is_dir())
-            .then(|| Model::load(&context))
-            .flatten();
+        let ranking = Ranking::load(&data.join("runtime/context"), prefs.semantic);
         text::lexicon::current();
         crate::install::industry::warmup();
         let mut decoder = Decoder::new()?;
@@ -186,8 +223,8 @@ impl Composer {
             decoder,
             memory: Memory::new(data),
             spelling,
-            model,
-            sentences: sentence::Sentences::new(),
+            sentences: sentence::Sentences::new(ranking.width()),
+            ranking,
             transient: false,
             prose: true,
             keys: String::new(),
@@ -211,15 +248,28 @@ impl Composer {
     }
 
     pub fn semantic_ready(&self) -> bool {
-        self.model.is_some()
+        self.semantic_model().is_some()
+    }
+
+    pub fn semantic_model(&self) -> Option<&'static str> {
+        match self.ranking {
+            Ranking::Off => None,
+            Ranking::Uer(_) => Some("UER"),
+            #[cfg(feature = "experimental-msime")]
+            Ranking::Msime(_) => Some("MSIME-25M"),
+        }
     }
 
     pub fn reload(&mut self, prefs: Settings) {
         if prefs.correct && self.spelling.is_none() {
             self.spelling = Some(Spelling::new(&mut self.decoder));
         }
-        if prefs.semantic && self.model.is_none() {
-            self.model = Model::load(&config::runtime().join("context"));
+        if prefs.semantic && !self.semantic_ready() {
+            let ranking = Ranking::load(&config::runtime().join("context"), true);
+            if ranking.width() != self.ranking.width() {
+                self.sentences = sentence::Sentences::new(ranking.width());
+            }
+            self.ranking = ranking;
         }
         self.prefs = prefs;
         self.break_context();
@@ -228,7 +278,10 @@ impl Composer {
 
     pub fn clear(&mut self) {
         self.decoder.clear();
-        if let Some(model) = &self.model {
+        if let Some(sentences) = &mut self.sentences {
+            sentences.clear();
+        }
+        if let Some(model) = self.ranking.uer() {
             model.clear();
         }
         self.keys.clear();
@@ -253,7 +306,10 @@ impl Composer {
 
     pub fn break_context(&mut self) {
         self.memory.break_context();
-        if let Some(model) = &self.model {
+        if let Some(sentences) = &mut self.sentences {
+            sentences.clear();
+        }
+        if let Some(model) = self.ranking.uer() {
             model.clear();
         }
         self.context = Context::default();
@@ -387,12 +443,12 @@ impl Composer {
                 && complete
                 && keys.len() >= 5
                 && hint.split_whitespace().count() * 2 < keys.len();
-            ((complete, n, full, mode == primary), mode)
+            ((complete, n, full, mode == primary), mode, hint)
         });
-        layouts.sort_by(|a, b| b.cmp(a));
+        layouts.sort_by_key(|layout| std::cmp::Reverse(layout.0));
         let mut result = Vec::with_capacity(2);
-        for ((complete, n, _, _), mode) in layouts {
-            if n == 0 || !complete && !result.is_empty() {
+        for (i, ((complete, n, _, _), mode, hint)) in layouts.into_iter().enumerate() {
+            if n == 0 || !result.is_empty() && (!complete || keys.len() > 24) {
                 break;
             }
             let count = if result.is_empty() || limit == 5 {
@@ -400,7 +456,11 @@ impl Composer {
             } else {
                 1
             };
-            if let Some(r) = self.decoder.lookup(keys, mode, count, false) {
+            let current = i == 0 && mode != primary;
+            if let Some(r) = self
+                .decoder
+                .reading(keys, mode, count, false, (n, hint), current)
+            {
                 result.push(r);
             }
         }
@@ -557,23 +617,31 @@ impl Composer {
                         items.push(Choice::new(manual, active));
                     }
                 }
+                let expanded = self.ranking.width() > PAGE as u32
+                    && self.prefs.semantic
+                    && !self.literal_context
+                    && !self.transient
+                    && self.prose
+                    && items.is_empty();
                 let agreed = items.is_empty()
                     && !self.literal_context
                     && self
                         .sentences
                         .as_mut()
-                        .is_some_and(|s| s.combine(&raw, &mut best));
-                if items.is_empty()
-                    && (!agreed || !prefix.is_empty())
-                    && self.prefs.semantic
-                    && let Some(model) = &self.model
-                {
+                        .is_some_and(|s| s.combine(&raw, &mut best, expanded));
+                if items.is_empty() && self.prefs.semantic {
                     let original = best.choices[0].clone();
-                    model.promote(
-                        &prefix,
-                        &mut best.choices,
-                        best.hint.split_whitespace().count(),
-                    );
+                    let n = best.hint.split_whitespace().count();
+                    match &self.ranking {
+                        #[cfg(feature = "experimental-msime")]
+                        Ranking::Msime(model) if expanded => {
+                            model.promote(&prefix, &mut best.choices, n)
+                        }
+                        Ranking::Uer(model) if !agreed || !prefix.is_empty() => {
+                            model.promote(&prefix, &mut best.choices, n)
+                        }
+                        _ => (),
+                    }
                     if self.context.field.is_some()
                         && !self.preceding().is_empty()
                         && original.text != best.choices[0].text
@@ -583,7 +651,13 @@ impl Composer {
                 }
             }
             let mut main = best.choices.into_iter();
-            items.extend(main.by_ref().take(2));
+            items.extend(main.by_ref().take(
+                if exact && best.hint.split_whitespace().count() >= 5 {
+                    5
+                } else {
+                    2
+                },
+            ));
             if let Some(second) = readings.into_iter().next().filter(|r| r.complete) {
                 items.extend(second.choices.into_iter().take(1));
             }
@@ -604,7 +678,7 @@ impl Composer {
                 Mode::from(self.prefs.mode.as_str()),
                 !exact,
                 &mut self.decoder,
-                self.model.as_ref().filter(|_| self.prefs.semantic),
+                self.ranking.uer().filter(|_| self.prefs.semantic),
                 &prefix,
             )
             && (promote || !items.iter().any(|c| c.text == fix.text))

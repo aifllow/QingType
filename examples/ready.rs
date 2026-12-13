@@ -229,7 +229,7 @@ fn evaluate(path: &Path, prefs: Settings, details: bool) -> Result<(usize, usize
         "版本 {}　优先 {}　语境模型 {}　启动 {:.3} ms",
         env!("CARGO_PKG_VERSION"),
         c.prefs.mode,
-        c.semantic_ready(),
+        quality::context_model(&c)?,
         start.elapsed().as_secs_f64() * 1e3
     );
     c.edit("n");

@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn decode() -> Result<(), Box<dyn std::error::Error>> {
-    let mut model = ime::Sentences::new().ok_or("缺少整句模型")?;
+    let mut model = ime::Sentences::new(4).ok_or("缺少整句模型")?;
     let mut out = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lines() {
         let line = line?;
@@ -47,6 +47,7 @@ fn decode() -> Result<(), Box<dyn std::error::Error>> {
         };
         let key = sounds.replace(' ', "'");
         let mut buf = [0; 1024];
+        model.clear();
         let words: Vec<_> = model
             .decode(&key, &mut buf)
             .filter(|(w, s)| *s == key && w.len() == gold.len())
@@ -96,4 +97,17 @@ fn evaluate(data: &str, model: &Path) -> io::Result<()> {
         times[95 * n / 100] as f64 / 1e6
     );
     Ok(())
+}
+
+#[test]
+fn training_beam_preserves_ambiguous_rows() {
+    let mut model = ime::Sentences::new(4).unwrap();
+    let mut buf = [0; 1024];
+    for key in ["liu'dian'ban'chu'fa", "ni'hao'shi'jie"] {
+        let count = model
+            .decode(key, &mut buf)
+            .filter(|(_, p)| *p == key)
+            .count();
+        assert!((2..=8).contains(&count));
+    }
 }

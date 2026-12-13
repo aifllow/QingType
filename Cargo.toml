@@ -1,12 +1,15 @@
 [package]
 name = "qingyan"
-version = "1.8.0"
+version = "1.9.0"
 edition = "2024"
 rust-version = "1.93"
 publish = false
 license = "GPL-3.0-or-later"
 repository = "https://github.com/aifllow/QingType"
 description = "轻言 · QingType，适用于 Ubuntu GNOME 的中文输入法"
+
+[features]
+experimental-msime = []
 
 [dependencies]
 adw = { package = "libadwaita", version = "0.8", features = ["v1_7"] }

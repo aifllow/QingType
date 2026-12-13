@@ -171,7 +171,7 @@ fn keyboard() -> Result {
     println!(
         "启动 {:.3} ms　语境模型 {}",
         start.elapsed().as_secs_f64() * 1e3,
-        c.semantic_ready()
+        quality::context_model(&c)?
     );
     if config::runtime().join("context").exists() && !c.semantic_ready() {
         return Err("语境模型加载失败".into());

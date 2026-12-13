@@ -55,6 +55,7 @@ pub fn phrases(root: &Path, corpus: &str, blocked: &str) -> std::io::Result<()> 
         include_str!("../quality/general.tsv"),
         include_str!("../quality/short.tsv"),
         include_str!("../quality/ready/full.tsv"),
+        include_str!("../quality/ready/daily.tsv"),
         include_str!("../quality/ready/initials.tsv"),
         include_str!("../quality/ready/typo.tsv"),
         include_str!("../quality/ready/xiaohe.tsv"),

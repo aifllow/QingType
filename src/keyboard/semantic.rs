@@ -27,7 +27,7 @@ fn tensor(node: &Value, size: usize) -> Option<Vec<f32>> {
     )
 }
 
-fn gelu(values: &mut [f32]) {
+pub(super) fn gelu(values: &mut [f32]) {
     for x in values {
         *x *= 0.5 * (1. + (0.7978846 * *x * (1. + 0.044715 * *x * *x)).tanh());
     }
@@ -241,7 +241,7 @@ impl Layer {
         })
     }
 
-    fn run(&self, x: &mut Vec<f32>, mask: &[usize]) {
+    fn run(&self, x: &mut Vec<f32>, mask: &[usize], split: Option<(usize, usize)>) {
         let k = self.k.apply(x);
         let v = self.v.apply(x);
         if !mask.is_empty() {
@@ -250,7 +250,16 @@ impl Layer {
                 .flat_map(|i| x[i * D..(i + 1) * D].iter().copied())
                 .collect();
         }
-        let joined = attend(&self.q.apply(x), &k, &v);
+        let q = self.q.apply(x);
+        let joined = if let Some((rows, first)) = split {
+            let source = rows * D;
+            let target = if mask.is_empty() { source } else { first * D };
+            let mut y = attend(&q[..target], &k[..source], &v[..source]);
+            y.extend(attend(&q[target..], &k[source..], &v[source..]));
+            y
+        } else {
+            attend(&q, &k, &v)
+        };
         self.attention.add(x, &joined);
         let mut y = self.hidden.apply(x);
         gelu(&mut y);
@@ -335,7 +344,13 @@ impl Model {
         self.predictions.borrow_mut().clear();
     }
 
-    fn scores(&self, prefix: &str, choices: &[Choice], positions: &[usize]) -> Option<Vec<f32>> {
+    fn scores(
+        &self,
+        prefix: &str,
+        choices: &[Choice],
+        positions: &[usize],
+        next: Option<&[usize]>,
+    ) -> Option<Vec<f32>> {
         let prefix = tail(prefix, 12);
         let origin = prefix.chars().count();
         let start = (origin + positions[0]).saturating_sub(12);
@@ -356,18 +371,46 @@ impl Model {
             tokens.push(id(ch).unwrap_or(unk));
         }
         tokens.push(*self.ids.get("[SEP]")?);
+        let masked = *self.ids.get("[MASK]")?;
+        let second = next
+            .filter(|_| prefix.is_empty() && tokens.len() <= 11)
+            .map(|positions| {
+                let mut other = tokens.clone();
+                for &i in positions {
+                    other[i + 1] = masked;
+                }
+                (other, positions)
+            });
         for &i in &mask {
-            tokens[i] = *self.ids.get("[MASK]")?;
+            tokens[i] = masked;
         }
         let mut predictions = self.predictions.borrow_mut();
         if predictions.len() >= 64 {
             predictions.clear();
         }
+        // Run two short, independent masks together. Each attention still
+        // sees only its own sequence. The caller scores them in the same order.
+        if let Some((other, positions)) = second
+            && !predictions.contains_key(&tokens)
+            && !predictions.contains_key(&other)
+            && predictions.len() < 62
+            && fast_dense()
+        {
+            let mut joined = tokens.clone();
+            joined.extend(&other);
+            let mut indices = mask.clone();
+            indices.extend(positions.iter().map(|i| i + 1 + tokens.len()));
+            if let Some(mut y) = self.predict(&joined, &indices, Some((tokens.len(), mask.len()))) {
+                let right = y.split_off(mask.len() * D);
+                predictions.insert(other, right);
+                predictions.insert(tokens.clone(), y);
+            }
+        }
         use std::collections::hash_map::Entry;
         let y = match predictions.entry(tokens) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => {
-                let result = self.predict(e.key(), &mask)?;
+                let result = self.predict(e.key(), &mask, None)?;
                 e.insert(result)
             }
         };
@@ -394,9 +437,15 @@ impl Model {
         }))
     }
 
-    fn predict(&self, tokens: &[usize], mask: &[usize]) -> Option<Vec<f32>> {
+    fn predict(
+        &self,
+        tokens: &[usize],
+        mask: &[usize],
+        split: Option<(usize, usize)>,
+    ) -> Option<Vec<f32>> {
         let mut x = Vec::with_capacity(tokens.len() * D);
         for (i, t) in tokens.iter().copied().enumerate() {
+            let i = if let Some((n, _)) = split { i % n } else { i };
             x.extend(
                 self.word(t)?
                     .iter()
@@ -413,6 +462,7 @@ impl Model {
                 } else {
                     &[]
                 },
+                split,
             );
         }
         let mut y = self.transform.apply(&x);
@@ -422,7 +472,8 @@ impl Model {
     }
 
     pub fn promote(&self, prefix: &str, choices: &mut Vec<Choice>, n: usize) {
-        if choices[0].alternate_split
+        if prefix.is_empty() && n > 9
+            || choices[0].alternate_split
             || !(2..=96).contains(&n)
             || n + prefix.chars().count() < 4
             || choices[0].text.chars().count() != n
@@ -496,8 +547,15 @@ impl Model {
         }
         let mut best = 0.;
         let mut winner = None;
-        for (positions, group) in groups.iter().take(if n <= 9 { 2 } else { 1 }) {
-            let Some(scores) = self.scores(prefix, group, positions) else {
+        for (index, (positions, group)) in
+            groups.iter().take(if n <= 9 { 2 } else { 1 }).enumerate()
+        {
+            let next = if index == 0 && n <= 9 {
+                groups.get(1).map(|item| item.0.as_slice())
+            } else {
+                None
+            };
+            let Some(scores) = self.scores(prefix, group, positions, next) else {
                 continue;
             };
             let (i, &score) = scores

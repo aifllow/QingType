@@ -85,6 +85,35 @@ fn combine<'a>(dict: &'a lexicon::Lexicon, a: &str, b: &str) -> Option<&'a str> 
     best
 }
 
+// Two clipped readings can recover a missing vowel without guessing a spelling.
+fn complement<'a>(dict: &'a lexicon::Lexicon, raw: &str, alt: &str, live: &str) -> Option<&'a str> {
+    if !(7..=20).contains(&raw.len())
+        || live.len() + 1 != raw.len()
+        || alt.len() != live.len()
+        || alt == live
+        || !wordpiece(alt, raw)
+        || [alt, live]
+            .iter()
+            .any(|s| terms::established(s) || dict.canonical(s).is_some())
+        || dict.lookup(alt).is_some()
+    {
+        return None;
+    }
+    let i = raw.bytes().zip(live.bytes()).position(|(a, b)| a != b)?;
+    let vowels = b"aeiou";
+    if !vowels.contains(&raw.as_bytes()[i]) || !vowels.contains(&live.as_bytes()[i]) {
+        return None;
+    }
+    let full = format!("{}{}", &live[..=i], &raw[i + 1..]);
+    let (name, weight) = dict.lookup(&full)?;
+    (name == full
+        && weight >= 140
+        && wordpiece(live, name)
+        && terms::ENGLISH.words.contains(name)
+        && !terms::ENGLISH.names.contains(name))
+    .then_some(name)
+}
+
 fn tokens<'a>(s: &'a str, reserved: &[&str]) -> Vec<Match<'a>> {
     terms::english()
         .find_iter(s)
@@ -218,10 +247,14 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                 continue;
             }
         }
-        if [here.0, here.1]
-            .iter()
-            .all(|s| s.is_empty() || text.matches(*s).nth(1).is_some())
-            && here != ("", "")
+        if [here.0, here.1].iter().all(|s| {
+            s.is_empty()
+                || text[..m.start()]
+                    .matches(*s)
+                    .chain(text[m.end()..].matches(*s))
+                    .nth(1)
+                    .is_some()
+        }) && here != ("", "")
         {
             continue;
         }
@@ -256,16 +289,39 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                     continue;
                 }
                 let first = v.as_str().to_ascii_lowercase();
-                let anchored = here == context(other, v.range())
-                    && here.0.chars().count() == 2
-                    && here.1.chars().count() == 2;
+                let there = context(other, v.range());
+                let anchored =
+                    here == there && here.0.chars().count() == 2 && here.1.chars().count() == 2;
+                let close = terms::one_edit(&key, &first);
+                // An independent stream can corroborate a whole two-word phrase.
+                if idx == 2
+                    && j == position
+                    && raw == key
+                    && close
+                    && key.len() >= 4
+                    && first.len() >= 5
+                    && first.starts_with(&key[..2])
+                    && first.ends_with(&key[key.len() - 2..])
+                    && here.0.eq_ignore_ascii_case(there.0)
+                    && let (Some(a), Some(b)) = (original.get(position + 1), line.get(j + 1))
+                    && a.len() >= 3
+                    && a.as_str().eq_ignore_ascii_case(b.as_str())
+                    && text[m.end()..a.start()].trim().is_empty()
+                    && other[v.end()..b.start()].trim().is_empty()
+                    && terms::ENGLISH.words.contains(&first)
+                    && !terms::ENGLISH.names.contains(&first)
+                    && dict.canonical(&first).is_none_or(|name| name == first)
+                    && text.chars().any(|c| matches!(c, '㐀'..='鿿'))
+                {
+                    offer(first.clone(), idx, true);
+                }
                 // The document may confirm the casing of a rare name, but the
                 // full spelling must also occur in an aligned acoustic reading.
                 if !caps
                     && !confirmed
                     && key.len() >= 4
-                    && aligned(here, context(other, v.range()))
-                    && (terms::one_edit(&key, &first) || wordpiece(&key, &first))
+                    && aligned(here, there)
+                    && (close || wordpiece(&key, &first))
                 {
                     for &name in &names {
                         if name.eq_ignore_ascii_case(&first)
@@ -276,6 +332,23 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                     }
                 }
                 let Some((name, n)) = dict.lookup(&first) else {
+                    let gap = |c: char| !c.is_alphanumeric();
+                    if idx == 2
+                        && j == position
+                        && !confirmed
+                        && raw == key
+                        && here.0.chars().count() == 2
+                        && here.0.chars().all(|c| matches!(c, '㐀'..='鿿'))
+                        && here.0 == there.0
+                        && aligned(here, there)
+                        && let Some(alt) = tracks[0].get(position)
+                        && context(readings[0].trim_end_matches(gap), alt.range())
+                            == context(other.trim_end_matches(gap), v.range())
+                        && let Some(full) = complement(&dict, &key, alt.as_str(), &first)
+                        && !terms::custom(full, reserved)
+                    {
+                        offer(full.into(), idx, true);
+                    }
                     if anchored
                         && !caps
                         && let Some(full) = combine(&dict, &key, &first)
@@ -300,11 +373,10 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                 if name.len() < 3
                     || (caps && !name.bytes().all(|b| b.is_ascii_uppercase()))
                     || (!caps && terms::ENGLISH.names.contains(&first))
-                    || !aligned(here, context(other, v.range()))
+                    || !aligned(here, there)
                 {
                     continue;
                 }
-                let close = terms::one_edit(&key, &first);
                 let strong = close
                     && !caps
                     && key.len() >= 4
@@ -500,6 +572,71 @@ mod tests {
             let mut text = original.clone();
             restore(&mut text, [other, "", ""], &[]);
             assert_eq!(text, original);
+        }
+    }
+
+    #[test]
+    fn two_distinct_clips_can_confirm_a_reconstructed_word() {
+        let text = "结果是 pasitive。";
+        let alt = "结果是 paitive 的。";
+        let live = "结果是 POSTIVE 的";
+        for (second, stream, reserved, expected) in [
+            (alt, live, &[][..], "结果是 positive。"),
+            (alt, live, &["pasitive"][..], text),
+            (alt, live, &["positive"][..], text),
+            (text, live, &[], text),
+            (alt, "结果是 NAGTIVE 的", &[], text),
+            (alt, "结果为 POSTIVE 的", &[], text),
+            (alt, "结果是 POSTIVE 吗", &[], text),
+            ("可能是 paitive 的", live, &[], text),
+            ("结果是 positive 的", live, &[], text),
+        ] {
+            let mut s = text.to_owned();
+            restore(&mut s, [second, "", stream], reserved);
+            assert_eq!(s, expected, "{second} / {stream}");
+        }
+        for original in [
+            "结果是 Pasitive。",
+            "结果是 pasitive.txt",
+            "变量是 pasitive。",
+        ] {
+            let mut s = original.to_owned();
+            restore(&mut s, [alt, "", live], &[]);
+            assert_eq!(s, original);
+        }
+        let mut s = "觉得 optamistic 吗".to_owned();
+        restore(&mut s, ["觉得 optaistic 吗", "", "觉得 OPTIMSTIC 吗"], &[]);
+        assert_eq!(s, "觉得 optimistic 吗");
+    }
+
+    #[test]
+    fn next_word_must_be_complete_and_in_position() {
+        let original = "请演示 projct setup 的做法";
+        for (stream, expected) in [
+            ("请演示 PROJECT SETUP 的做法", "请演示 project setup 的做法"),
+            ("请演示 PROJECT SERVER 的做法", original),
+            ("请演示 PROJECT SETUP-LAB 的做法", original),
+            ("请演示 PROJECT SETUP.js 的做法", original),
+            ("请演示 PROJECT，SETUP 的做法", original),
+            ("先读 POST 再演示 PROJECT SETUP 的做法", original),
+            ("请讨论 PROJECT SETUP 的做法", original),
+            ("请演示 PROJECT 的做法", original),
+        ] {
+            let mut s = original.to_owned();
+            restore(&mut s, [original, "", stream], &[]);
+            assert_eq!(s, expected, "{stream}");
+        }
+    }
+
+    #[test]
+    fn streaming_word_cannot_change_name_endings() {
+        for (text, stream) in [
+            ("他用 flink job", "他用 FLING JOB"),
+            ("运行 pixi install", "运行 PIXIE INSTALL"),
+        ] {
+            let mut s = text.to_owned();
+            restore(&mut s, [text, "", stream], &[]);
+            assert_eq!(s, text);
         }
     }
 

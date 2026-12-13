@@ -9,6 +9,10 @@ const BLOCK: usize = 4;
 const OVERLAP: usize = 2;
 const WINDOW: usize = 16;
 
+fn segmented(sounds: &[&str]) -> bool {
+    sounds.len() > WINDOW || sounds.len() > BLOCK + 2 * OVERLAP && sounds.iter().any(|s| initial(s))
+}
+
 type Handle = *mut c_void;
 type Text = *mut c_char;
 
@@ -305,14 +309,26 @@ impl Decoder {
 
     pub fn lookup(&mut self, keys: &str, mode: Mode, limit: usize, exact: bool) -> Option<Reading> {
         let (n, hint) = self.parse(keys, mode)?;
+        self.reading(keys, mode, limit, exact, (n, hint), true)
+    }
+
+    pub fn reading(
+        &mut self,
+        keys: &str,
+        mode: Mode,
+        limit: usize,
+        exact: bool,
+        (n, hint): (usize, String),
+        current: bool,
+    ) -> Option<Reading> {
         let sounds: Vec<_> = hint.split_whitespace().collect();
         let complete = n == keys.len() && !sounds.iter().any(|s| initial(s));
         if exact && !complete {
             return None;
         }
         let parsed = &keys[..n];
-        let (sentences, first) = if sounds.len() <= WINDOW {
-            let win = self.window(parsed, mode, limit, n == keys.len())?;
+        let (sentences, first) = if !segmented(&sounds) {
+            let win = self.window(parsed, mode, limit, current && n == keys.len())?;
             (win.sentences.clone(), win)
         } else {
             self.long(parsed, mode, &sounds, limit)?
@@ -349,7 +365,11 @@ impl Decoder {
         let mut result = String::new();
         let mut first = None;
         for start in (0..sounds.len()).step_by(BLOCK) {
-            let stop = (start + BLOCK).min(sounds.len());
+            let stop = if start + BLOCK + OVERLAP >= sounds.len() {
+                sounds.len()
+            } else {
+                start + BLOCK
+            };
             let mut left = start.saturating_sub(OVERLAP);
             let right = (stop + OVERLAP).min(sounds.len());
             let size = if start == 0 { limit.max(20) + 3 } else { 3 };
@@ -419,7 +439,7 @@ impl Decoder {
         };
         let (n, hint) = self.parse(keys, mode)?;
         let sounds: Vec<_> = hint.split_whitespace().collect();
-        if sounds.len() > WINDOW {
+        if segmented(&sounds) {
             let points = offsets(&keys[..n], mode, &sounds)?;
             self.parse(&keys[..points[BLOCK + OVERLAP]], mode)?;
         }

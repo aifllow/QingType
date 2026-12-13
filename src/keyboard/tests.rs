@@ -422,3 +422,24 @@ fn repeated_separators_remain_editable_without_a_native_search() {
     assert_eq!(c.raw(), "xi'an");
     assert_eq!(c.select(0).unwrap(), "西安");
 }
+
+#[test]
+fn expanding_long_input_keeps_visible_candidates() {
+    let (_dir, mut c) = sandbox(false);
+    c.prefs.mixed = false;
+    c.prefs.learn = false;
+    type_keys(&mut c, "woxianquxiannikeyihewoyiqiquma");
+    let mut first: Vec<_> = c.choices.iter().map(|c| c.text.clone()).collect();
+    assert_eq!(first.pop().as_deref(), Some(c.raw().as_str()));
+    for _ in 0..first.len().div_ceil(PAGE) {
+        c.move_by(PAGE as isize);
+    }
+    assert!(c.choices.len() > first.len() + 1);
+    assert!(
+        c.choices
+            .iter()
+            .take(first.len())
+            .map(|c| &c.text)
+            .eq(&first)
+    );
+}

@@ -12,10 +12,10 @@ Try typing **我用 Rust 写代码** without switching keyboards. Enter `woyongR
 
 The package targets **Ubuntu 26.04 x86-64 with GNOME and IBus**. The interface is in Chinese. If you previously ran `./install`, run `./install --detach` from the 1.8 source tree before installing the system package. It keeps your settings and models.
 
-Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.8.0/qingtype_1.8.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.8.0/qingtype_1.8.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
+Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.9.0/qingtype_1.9.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.9.0/qingtype_1.9.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
 
 ```sh
-sha256sum -c qingtype_1.8.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.8.0_amd64.deb
+sha256sum -c qingtype_1.9.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.9.0_amd64.deb
 ```
 
 Open **轻言 · QingType**, click **启用轻言** and pick QingType in the top bar. Sign out and back in if it hasn't appeared. The keyboard needs no model downloads.

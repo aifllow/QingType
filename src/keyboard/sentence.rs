@@ -1,13 +1,42 @@
 pub(super) use super::ime::Sentences;
-use super::{Choice, Mode, Reading, han, protected};
+use super::{Choice, Mode, PAGE, Reading, han, protected};
 use std::sync::LazyLock;
 
+fn keep_native(primary: &str, first: &str, second: Option<&str>, n: usize, margin: f32) -> bool {
+    static PHRASES: LazyLock<Vec<&str>> =
+        LazyLock::new(|| super::pinyin::phrases().map(|(word, _, _)| word).collect());
+    static QUANTITY: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?:第|周|星期|礼拜)?[〇零幺一二三四五六七八九十百千万亿两]+(?:小时|分钟|公斤|公里|[年个月日号周天时点分秒元角块岁次件份张位台层页斤米吨])?").unwrap()
+    });
+    if primary == first || n == 4 && margin < 0.65 || n > 8 && margin < 0.3 {
+        return true;
+    }
+    if QUANTITY
+        .find_iter(primary)
+        .any(|m| first.get(m.range()) != Some(m.as_str()))
+    {
+        return true;
+    }
+    let before = protected(primary);
+    let after = protected(first);
+    if before != after {
+        let mut remaining = after.iter();
+        if margin <= 0.
+            || !before.iter().all(|w| remaining.any(|s| s == w))
+            || n >= 8 && (margin < 0.5 || second.is_none_or(|w| protected(w) != after))
+        {
+            return true;
+        }
+    }
+    PHRASES
+        .iter()
+        .any(|w| primary.contains(w) && !first.contains(w))
+}
+
 impl Sentences {
-    pub fn combine(&mut self, raw: &str, r: &mut Reading) -> bool {
-        static PHRASES: LazyLock<Vec<&str>> =
-            LazyLock::new(|| super::pinyin::phrases().map(|(word, _, _)| word).collect());
+    pub fn combine(&mut self, raw: &str, r: &mut Reading, neural: bool) -> bool {
         let n = r.hint.split_whitespace().count();
-        if !(5..=12).contains(&n) || r.choices[0].text.chars().count() != n {
+        if !(4..=12).contains(&n) || r.choices[0].text.chars().count() != n {
             return false;
         }
         let canonical = r.hint.replace(' ', "'");
@@ -16,49 +45,93 @@ impl Sentences {
         } else {
             &canonical
         };
-        let mut buf = [0u8; 512];
-        let mut lines = self.decode(code, &mut buf).filter(|(word, sound)| {
-            han(word)
-                && word.chars().count() == n
-                && (*sound == canonical
-                    || r.mode == Mode::Full
-                        && !raw.contains('\'')
-                        && sound.split('\'').count() == n
-                        && sound.replace('\'', "") == raw)
-        });
-        let Some((first, sound)) = lines.next() else {
+        let resplit = r.mode == Mode::Full && !raw.contains('\'');
+        let mut buf = [0u8; 1024];
+        let mut margin = 0.;
+        let mut lines = Vec::with_capacity(PAGE + 1);
+        for (i, (text, sound)) in self.decode(code, &mut buf).enumerate() {
+            let alternate = sound != canonical;
+            if !han(text)
+                || text.chars().count() != n
+                || alternate
+                    && (!resplit
+                        || sound.split('\'').count() != n
+                        || !sound.bytes().filter(|b| *b != b'\'').eq(raw.bytes()))
+            {
+                continue;
+            }
+            if i == 0 {
+                margin = self.margin;
+            }
+            lines.push((text, alternate));
+            if n == 4 {
+                break;
+            }
+        }
+        let Some(&(first, _)) = lines.first() else {
             return false;
         };
         let primary = &r.choices[0].text;
         let agreed = first == primary;
-        let keep = agreed
-            || n > 8
-            || n == 8 && protected(first) != protected(primary)
-            || protected(primary).iter().any(|w| !first.contains(w))
-            || PHRASES
-                .iter()
-                .any(|w| primary.contains(w) && !first.contains(w));
-        for (i, (text, sound)) in std::iter::once((first, sound))
-            .chain(lines)
-            .take(4)
-            .enumerate()
-        {
-            let pos = if i == 0 { usize::from(keep) } else { i + 1 };
-            if r.choices.iter().take(pos).any(|c| c.text == text) {
+        let keep = keep_native(primary, first, lines.get(1).map(|p| p.0), n, margin);
+        let limit = if neural { 10 } else { PAGE };
+        // The native sentence stays in the first two slots. A duplicate only
+        // reserves room for another full sentence, never a partial selection.
+        let mut next = usize::from(keep);
+        for &(text, alternate) in &lines {
+            if next >= limit {
+                break;
+            }
+            if r.choices.iter().take(next).any(|c| c.text == text) {
+                if let Some(c) = r.choices.get(next)
+                    && c.text.chars().count() == n
+                    && ((!agreed && margin >= 0.5) || lines.iter().any(|&(w, _)| c.text == w))
+                {
+                    next += 1;
+                }
                 continue;
             }
             r.choices.retain(|c| c.text != text);
             let mut choice = Choice::new(text.into(), r.mode);
-            choice.alternate_split = sound != canonical;
-            r.choices.insert(pos.min(r.choices.len()), choice);
+            choice.alternate_split = alternate;
+            r.choices.insert(next.min(r.choices.len()), choice);
+            next = (next + 1).max(2);
         }
-        agreed
+        agreed && n > 4
     }
 }
 
 #[test]
+fn ties_cannot_introduce_protected_words() {
+    for (native, other) in [("不是诗歌而", "不是诗歌二"), ("先补发文件", "先不发文件")]
+    {
+        assert!(keep_native(native, other, None, 5, 0.));
+    }
+}
+
+#[test]
+fn preserves_ordered_marks_even_with_a_large_gap() {
+    for (native, other) in [
+        ("周一下午三点", "周三下午一点"),
+        ("总计三十三元", "总计三十元钱"),
+        ("请转三十元", "请转三十园"),
+        ("电话三七二", "电话十七二"),
+        ("下午三点钟", "下午三典钟"),
+        ("不要取消预订", "需要取消预订"),
+        ("第七次会议", "地七次会议"),
+    ] {
+        assert!(keep_native(
+            native,
+            other,
+            Some(other),
+            native.chars().count(),
+            2.
+        ));
+    }
+}
+#[test]
 fn both_layouts_use_the_same_syllables() {
-    let mut model = Sentences::new().expect("整句语言模型不可用");
+    let mut model = Sentences::new(PAGE as u32).expect("整句语言模型不可用");
     for mode in [Mode::Double, Mode::Full] {
         let mut reading = Reading {
             mode,
@@ -67,7 +140,21 @@ fn both_layouts_use_the_same_syllables() {
             hint: "liu dian ban chu fa".into(),
             choices: vec![Choice::new("六点半处罚".into(), mode)],
         };
-        model.combine("liudianbanchufa", &mut reading);
+        model.combine("liudianbanchufa", &mut reading, false);
         assert!(reading.choices.iter().any(|c| c.text == "六点半出发"));
+        let original = reading.choices[0].clone();
+        reading.choices = vec![original.clone(), Choice::new("六点".into(), mode)];
+        model.combine("liudianbanchufa", &mut reading, false);
+        assert_eq!(reading.choices[0].text, original.text);
+        assert_eq!(reading.choices[1].text.chars().count(), 5);
+        assert_eq!(
+            reading
+                .choices
+                .iter()
+                .filter(|c| c.text == original.text)
+                .count(),
+            1
+        );
+        assert!(reading.choices.iter().any(|c| c.text == "六点"));
     }
 }
