@@ -5,9 +5,9 @@ use std::ptr::null_mut;
 use std::rc::Rc;
 use tempfile::TempDir;
 
-const BLOCK: usize = 8;
-const OVERLAP: usize = 3;
-const WINDOW: usize = BLOCK + OVERLAP * 2;
+const BLOCK: usize = 4;
+const OVERLAP: usize = 2;
+const WINDOW: usize = 16;
 
 type Handle = *mut c_void;
 type Text = *mut c_char;

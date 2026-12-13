@@ -114,6 +114,22 @@ enum Message {
     Done(bool, Vec<(usize, String)>),
 }
 
+impl Message {
+    fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
+        let mut message: Self = serde_json::from_slice(bytes)?;
+        // The local crop may cover the entire utterance. Its cached transcript
+        // is then the same observation as the padded alternate. Collapse equal
+        // SenseVoice readings before vocabulary checks, voting and ranking.
+        // The streaming recognizer is a different model and keeps its vote.
+        if let Self::Segment { part, .. } = &mut message
+            && part.local.eq_ignore_ascii_case(&part.alternate)
+        {
+            part.local.clear();
+        }
+        Ok(message)
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Timing {
     pub received: usize,
@@ -257,6 +273,14 @@ fn listen(
         Default::default()
     };
     Recording::run(move |control, tx| {
+        // Load immutable spelling indexes while the microphone is streaming,
+        // without blocking capture or touching any per-user corrections.
+        if prefs.style == "smart" && !prefs.voice_direct {
+            let _ = thread::Builder::new().name("听写词表".into()).spawn(|| {
+                text::lexicon::current();
+                std::sync::LazyLock::force(&text::terms::ENGLISH);
+            });
+        }
         let mut session = Session {
             prefs,
             before,
@@ -418,7 +442,15 @@ impl Session {
                 if self.prefs.style == "smart"
                     && !part.protected(&self.parts, &self.before, &self.after)
                 {
-                    part.prepare(&self.prefs);
+                    let nearby = [
+                        text::tail(&self.stable, 160),
+                        text::tail(&self.before, 160),
+                        text::head(&self.after, 80),
+                    ];
+                    part.prepare(
+                        &self.prefs,
+                        if self.prefs.use_context { &nearby } else { &[] },
+                    );
                 }
                 self.parts.push(part);
                 self.stable = self.basic();

@@ -29,6 +29,8 @@ jobs:
           desktop-file-validate packaging/*.desktop
       - name: 单元和集成测试
         run: cargo test --release --locked --all-targets
+      - name: 一次空格上屏与前五候选
+        run: cargo run --release --locked --example ready -- --check
       - name: 核对模型清单与本地实测报告
         run: |
           sha256sum --check --strict packaging/approved.sha256

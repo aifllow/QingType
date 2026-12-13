@@ -1,5 +1,8 @@
 use super::*;
-use crate::install::{self, PACKS, Pack};
+use crate::install::{
+    self, PACKS, Pack,
+    session::{self, State},
+};
 use std::sync::mpsc;
 
 fn size(mib: u64) -> String {
@@ -26,41 +29,89 @@ fn keyboard(page: &gtk::Box, ui: &Ui) {
     let text = column(4);
     text.set_hexpand(true);
     text.append(&label("轻言 · QingType", "setup-title"));
-    let note = label("", "setup-note");
+    let note = label("双拼、全拼，离线可用", "setup-note");
     text.append(&note);
     let enable = button("启用轻言", "listen");
     banner.append(&text);
     banner.append(&enable);
-    page.append(&banner);
-    let sync = move |b: &gtk::Button| {
-        let on = install::enabled();
-        b.set_sensitive(!on);
-        b.set_label(if on { "已启用" } else { "启用轻言" });
-        note.set_label(if on {
-            "在顶栏切换到轻言。若未显示，请重新登录。"
-        } else {
-            "双拼、全拼，离线可用"
-        });
-    };
-    sync(&enable);
-    enable.connect_clicked(glib::clone!(
+    let state = Rc::new(Cell::new(None));
+    let run = glib::clone!(
         #[weak]
         ui,
-        move |b| {
-            b.set_sensitive(false);
-            b.set_label("正在启用");
-            let b = b.clone();
-            let sync = sync.clone();
+        move |b: &gtk::Button, clicked: bool| {
+            let prior = state.get();
+            let state = state.clone();
+            let note = note.clone();
+            let button = b.clone();
+            button.set_sensitive(false);
             glib::spawn_future_local(async move {
                 let _hold = gio::Application::default().map(|app| app.hold());
-                let result = gio::spawn_blocking(install::enable)
-                    .await
-                    .unwrap_or_else(|_| Err("启用中断，请重试".into()));
-                sync(&b);
-                ui.finish(result);
+                let legacy = prior == Some(State::Legacy);
+                if clicked && legacy {
+                    let dialog = adw::AlertDialog::builder()
+                        .heading("已完成输入和听写？")
+                        .body("旧版无法检测待选拼音。确认后会临时切到普通键盘，仅退出旧版轻言，再切回新版。请先完成输入并停止听写。")
+                        .close_response("cancel")
+                        .default_response("cancel")
+                        .build();
+                    dialog.add_responses(&[("cancel", "稍后"), ("start", "已完成，加载新版")]);
+                    if dialog.choose_future(Some(&ui.overlay)).await != "start" {
+                        button.set_sensitive(true);
+                        return;
+                    }
+                }
+                button.set_label("正在检查");
+                let result = gio::spawn_blocking(move || {
+                    if !install::enabled() && clicked {
+                        install::enable()?;
+                    }
+                    let target = session::target();
+                    Ok(
+                        if clicked && matches!(prior, Some(State::Legacy | State::Switch)) {
+                            session::refresh(
+                                target,
+                                session::Request::Manual {
+                                    confirmed_legacy: legacy,
+                                },
+                            )
+                        } else {
+                            session::status(target)
+                        },
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| Err(String::from("检查中断，请重试")));
+                state.set(result.as_ref().ok().copied());
+                let caption = match result {
+                    Ok(current) => {
+                        note.set_label(current.hint());
+                        match current {
+                            State::Ready | State::Running => "已启用",
+                            State::Switch | State::Legacy => "加载新版",
+                            State::Login | State::Unknown => "重新检查",
+                        }
+                    }
+                    Err(msg) => {
+                        note.set_label(&msg);
+                        "重试"
+                    }
+                };
+                button.set_label(caption);
+                button.set_sensitive(!matches!(state.get(), Some(State::Ready | State::Running)));
             });
         }
+    );
+    enable.connect_map(glib::clone!(
+        #[strong]
+        run,
+        move |b| {
+            if install::enabled() {
+                run(b, false);
+            }
+        }
     ));
+    enable.connect_clicked(move |b| run(b, true));
+    page.append(&banner);
 }
 
 enum Control {

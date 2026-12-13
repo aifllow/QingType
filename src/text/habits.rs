@@ -355,9 +355,11 @@ impl Learner {
     pub fn flush(&mut self) {
         let epoch = self.epoch.clone();
         let mut batch = std::mem::take(&mut self.ready);
+        let guard = crate::install::session::SaveGuard::start();
         let _ = std::thread::Builder::new()
             .name("选词".into())
             .spawn(move || {
+                let _saving = guard;
                 batch.retain(|c| compatible(&c.old, &c.new));
                 if !batch.is_empty() {
                     let _ = edit(Some(&epoch), |table| {

@@ -1,9 +1,6 @@
 use super::{Choice, protected, tail};
-use rmpv::{
-    Value, ValueRef,
-    decode::{read_value, read_value_ref},
-};
-use std::{cell::RefCell, collections::HashMap, fs, io::BufReader, path::Path};
+use rmpv::{Value, ValueRef, decode::read_value_ref};
+use std::{cell::RefCell, collections::HashMap, fs, io::Read, os::unix::fs::FileExt, path::Path};
 
 const D: usize = 256;
 const HEAD: usize = 64;
@@ -264,7 +261,8 @@ impl Layer {
 pub(super) struct Model {
     predictions: RefCell<HashMap<Vec<usize>, Vec<f32>>>,
     ids: HashMap<String, usize>,
-    word: Vec<f32>,
+    file: fs::File,
+    offset: u64,
     position: Vec<f32>,
     norm: Norm,
     layers: Vec<Layer>,
@@ -284,8 +282,30 @@ impl Model {
             .enumerate()
             .map(|(i, s)| (s.to_owned(), i))
             .collect();
-        let mut file = BufReader::new(fs::File::open(folder.join("flax_model.msgpack")).ok()?);
-        let root = read_value(&mut file).ok()?;
+        let mut file = fs::File::open(folder.join("flax_model.msgpack")).ok()?;
+        let mut data = Vec::new();
+        (&mut file).take(40 << 20).read_to_end(&mut data).ok()?;
+        let mut tree = read_value_ref(&mut data.as_slice()).ok()?;
+        let mut node = &mut tree;
+        for key in ["bert", "embeddings", "word_embeddings", "embedding"] {
+            let ValueRef::Map(map) = node else {
+                return None;
+            };
+            node = &mut map.iter_mut().find(|(k, _)| *k == ValueRef::from(key))?.1;
+        }
+        let ValueRef::Ext(1, mut bytes) = std::mem::replace(node, ValueRef::Nil) else {
+            return None;
+        };
+        let embed = read_value_ref(&mut bytes).ok()?;
+        let ValueRef::Binary(values) = embed.index(2) else {
+            return None;
+        };
+        if embed.index(1) != &ValueRef::from("float32") || values.len() != VOCAB * D * 4 {
+            return None;
+        }
+        let offset = (values.as_ptr() as usize).checked_sub(data.as_ptr() as usize)? as u64;
+        let root = tree.to_owned();
+        drop(data);
         let bert = &root["bert"];
         let embed = &bert["embeddings"];
         let cls = &root["cls"]["predictions"];
@@ -299,7 +319,8 @@ impl Model {
             predictions: RefCell::default(),
             ids,
             position,
-            word: tensor(&embed["word_embeddings"]["embedding"], VOCAB * D)?,
+            file,
+            offset,
             norm: Norm::load(embed)?,
             layers: (0..4)
                 .map(|i| Layer::load(&bert["encoder"]["layer"][i.to_string().as_str()]))
@@ -338,33 +359,46 @@ impl Model {
         for &i in &mask {
             tokens[i] = *self.ids.get("[MASK]")?;
         }
-        let word = |i: usize| &self.word[i * D..(i + 1) * D];
         let mut predictions = self.predictions.borrow_mut();
         if predictions.len() >= 64 {
             predictions.clear();
         }
-        let y = predictions
-            .entry(tokens)
-            .or_insert_with_key(|tokens| self.predict(tokens, &mask));
+        use std::collections::hash_map::Entry;
+        let y = match predictions.entry(tokens) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => {
+                let result = self.predict(e.key(), &mask)?;
+                e.insert(result)
+            }
+        };
         choices
             .iter()
             .map(|item| {
                 let mut sum = 0.;
                 for (&p, row) in positions.iter().zip(y.as_chunks::<D>().0) {
                     let i = id(item.text.chars().nth(p)?)?;
-                    sum += dot(word(i), row) + self.bias[i];
+                    sum += dot(&self.word(i)?, row) + self.bias[i];
                 }
                 Some(sum / positions.len() as f32)
             })
             .collect()
     }
 
-    fn predict(&self, tokens: &[usize], mask: &[usize]) -> Vec<f32> {
-        let word = |i: usize| &self.word[i * D..(i + 1) * D];
+    fn word(&self, i: usize) -> Option<[f32; D]> {
+        let mut bytes = [0u8; D * 4];
+        self.file
+            .read_exact_at(&mut bytes, self.offset + (i * D * 4) as u64)
+            .ok()?;
+        Some(std::array::from_fn(|j| {
+            f32::from_le_bytes(bytes.as_chunks::<4>().0[j])
+        }))
+    }
+
+    fn predict(&self, tokens: &[usize], mask: &[usize]) -> Option<Vec<f32>> {
         let mut x = Vec::with_capacity(tokens.len() * D);
         for (i, t) in tokens.iter().copied().enumerate() {
             x.extend(
-                word(t)
+                self.word(t)?
                     .iter()
                     .zip(&self.position[i * D..])
                     .map(|(a, b)| a + b),
@@ -384,7 +418,7 @@ impl Model {
         let mut y = self.transform.apply(&x);
         gelu(&mut y);
         self.head.apply(&mut y);
-        y
+        Some(y)
     }
 
     pub fn promote(&self, prefix: &str, choices: &mut Vec<Choice>, n: usize) {

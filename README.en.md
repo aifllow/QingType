@@ -10,17 +10,17 @@ Try typing **我用 Rust 写代码** without switching keyboards. Enter `woyongR
 
 ## Install
 
-The package targets **Ubuntu 26.04 x86-64 with GNOME and IBus**. The interface is in Chinese. If you previously ran `./install`, run `"${XDG_DATA_HOME:-$HOME/.local/share}/qingyan/app/qingyan" install --detach` before installing the system package. It keeps your settings and models.
+The package targets **Ubuntu 26.04 x86-64 with GNOME and IBus**. The interface is in Chinese. If you previously ran `./install`, run `./install --detach` from the 1.8 source tree before installing the system package. It keeps your settings and models.
 
-Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.7.0/qingtype_1.7.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.7.0/qingtype_1.7.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
+Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.8.0/qingtype_1.8.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.8.0/qingtype_1.8.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
 
 ```sh
-sha256sum -c qingtype_1.7.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.7.0_amd64.deb
+sha256sum -c qingtype_1.8.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.8.0_amd64.deb
 ```
 
 Open **轻言 · QingType**, click **启用轻言** and pick QingType in the top bar. Sign out and back in if it hasn't appeared. The keyboard needs no model downloads.
 
-Click the version in the top left to update QingType, refresh the [public dictionary](docs/lexicon.md) or turn off daily checks. New terms arrive independently of app releases. Select optional [domain dictionaries](docs/industry.md) under **词库 → 行业词库**. The system package requires administrator approval. Sign out and back in to reload the input method. For older per-user installs, check the [system libraries](docs/build.md#迁移与卸载) before updating. The .deb installs them through APT.
+Click the version in the top left to update QingType, refresh the [public dictionary](docs/lexicon.md) or turn off daily checks. New terms arrive independently of app releases. Select optional [domain dictionaries](docs/industry.md) under **词库 → 行业词库**. The system package requires administrator approval. From 1.8 onward, keep the update window active while QingType reloads when idle. Upgrading from 1.7? Finish typing and dictation, reopen QingType and choose **组件 → 加载新版**. If reloading is unavailable, save your work and sign out and back in. For older per-user installs, check the [system libraries](docs/build.md#迁移与卸载) before updating. The .deb installs them through APT.
 
 ## Try it
 

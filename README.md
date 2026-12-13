@@ -31,14 +31,14 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.7.0](https://github.com/aifllow/QingType/releases/download/v1.7.0/qingtype_1.7.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.7.0/qingtype_1.7.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.8.0](https://github.com/aifllow/QingType/releases/download/v1.8.0/qingtype_1.8.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.8.0/qingtype_1.8.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.7.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.7.0_amd64.deb
+   sha256sum -c qingtype_1.8.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.8.0_amd64.deb
    ```
 
-3. 打开「轻言 · QingType」，点「启用轻言」，在桌面顶栏切换输入源。若没看到，注销后重新登录。
+3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
 
 只打字，到这里就装好了。去「试打」敲 `nihaoshijie`，第一次用双拼也可以照着左下角的提示试一遍。
 
@@ -92,7 +92,7 @@
 
 轻言用 Rust 编写。键盘保留原始按键，整句已经有了候选，仍能退回去改一个音节。语音识别在独立进程里运行。切换输入框会取消旧任务，避免把刚才的话写错地方。
 
-[架构图与源码导读](docs/architecture.md) · [构建 .deb](docs/build.md) · [按键延迟与选词实测](docs/verification.md)
+[架构图与源码导读](docs/architecture.md) · [构建 .deb](docs/build.md) · [按键延迟与选词实测](docs/verification.md) · [整句排序实验](docs/training.md)
 
 ## 一起改进轻言
 

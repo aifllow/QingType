@@ -1,4 +1,5 @@
 use super::{RATE, Segment, decode::decode, guard, punctuation};
+use crate::convert::simplified;
 use crate::text::{
     head, lexicon, rx as re, tail,
     terms::{self, custom, english, known, literal, near},
@@ -215,6 +216,7 @@ impl Segment {
     pub(super) fn candidates(
         &mut self,
         prefs: &crate::config::Settings,
+        nearby: &[&str],
         baseline: impl FnOnce(&str),
     ) -> Vec<crate::text::rank::Decision> {
         crate::text::with_reserved(prefs, |reserved| {
@@ -225,13 +227,13 @@ impl Segment {
                 self.local.as_str(),
                 self.live.as_str(),
             ];
-            consensus::restore(&mut self.prepared, readings, reserved);
+            consensus::restore(&mut self.prepared, readings, reserved, nearby);
             lexicon::current().decisions(&self.prepared, readings, reserved)
         })
     }
 
-    pub(super) fn prepare(&mut self, prefs: &crate::config::Settings) {
-        let choices = self.candidates(prefs, |_| {});
+    pub(super) fn prepare(&mut self, prefs: &crate::config::Settings, nearby: &[&str]) {
+        let choices = self.candidates(prefs, nearby, |_| {});
         if let Some(model) = &lexicon::current().model {
             model.rewrite(&mut self.prepared, &choices);
         }
@@ -240,8 +242,31 @@ impl Segment {
     }
 }
 
-pub(super) fn correct(model: &OfflineRecognizer, samples: &[f32], smart: bool) -> Option<Segment> {
-    let first = decode(model, samples, Some(RATE))?;
+pub(super) fn correct(
+    model: &OfflineRecognizer,
+    samples: &[f32],
+    smart: bool,
+    speculate: bool,
+) -> Option<Segment> {
+    let alternate = |audio: &[f32]| {
+        decode(model, audio, Some(RATE * 16 / 100))
+            .map(|r| r.text)
+            .unwrap_or_default()
+    };
+    // On likely mixed speech, start the independent padded stream early. Its
+    // result is used under exactly the same conditions as the serial path.
+    let (first, early) = std::thread::scope(|scope| {
+        let job = if smart && speculate {
+            std::thread::Builder::new()
+                .spawn_scoped(scope, || alternate(samples))
+                .ok()
+        } else {
+            None
+        };
+        let first = decode(model, samples, Some(RATE));
+        (first, job.and_then(|j| j.join().ok()))
+    });
+    let first = first?;
     let raw = first.text;
     if raw.is_empty() {
         return None;
@@ -258,12 +283,7 @@ pub(super) fn correct(model: &OfflineRecognizer, samples: &[f32], smart: bool) -
     let mut second = String::new();
     let mut local = String::new();
     if unknown(&raw) || ambiguous {
-        let alternate = |audio: &[f32]| {
-            decode(model, audio, Some(RATE * 16 / 100))
-                .map(|r| r.text)
-                .unwrap_or_default()
-        };
-        second = alternate(samples);
+        second = early.unwrap_or_else(|| alternate(samples));
         if first.tokens.len() == times.len() && first.tokens.concat() == raw {
             if ambiguous && !raw.contains('了') && raw.replacen('被', "别", 1) == second {
                 let tail = 2 * RATE / 5;
@@ -301,10 +321,13 @@ pub(super) fn correct(model: &OfflineRecognizer, samples: &[f32], smart: bool) -
                     }) {
                         let center = ((times[i] - 1.) * RATE as f32) as usize;
                         if center <= samples.len() {
-                            local = alternate(
-                                &samples[center.saturating_sub(2 * RATE)
-                                    ..(center + 2 * RATE).min(samples.len())],
-                            );
+                            let window = &samples[center.saturating_sub(2 * RATE)
+                                ..(center + 2 * RATE).min(samples.len())];
+                            local = if window.len() == samples.len() {
+                                second.clone()
+                            } else {
+                                alternate(window)
+                            };
                             break;
                         }
                     }
@@ -367,36 +390,6 @@ fn clock(s: &str) -> String {
         .into_owned()
 }
 
-fn simplified(text: &str) -> Option<String> {
-    use std::ffi::{CStr, CString, c_char, c_void};
-    #[link(name = "libopencc.so.1.1", kind = "dylib", modifiers = "+verbatim")]
-    unsafe extern "C" {
-        fn opencc_open(path: *const c_char) -> *mut c_void;
-        fn opencc_close(handle: *mut c_void) -> i32;
-        fn opencc_convert_utf8(
-            handle: *mut c_void,
-            input: *const c_char,
-            size: usize,
-        ) -> *mut c_char;
-        fn opencc_convert_utf8_free(output: *mut c_char);
-    }
-    let original = CString::new(text).ok()?;
-    unsafe {
-        let handle = opencc_open(c"/usr/share/opencc/t2s.json".as_ptr());
-        if handle.is_null() || handle as isize == -1 {
-            return None;
-        }
-        let output = opencc_convert_utf8(handle, original.as_ptr(), text.len());
-        opencc_close(handle);
-        if output.is_null() {
-            return None;
-        }
-        let value = CStr::from_ptr(output).to_str().ok().map(str::to_owned);
-        opencc_convert_utf8_free(output);
-        value
-    }
-}
-
 pub(super) fn choose(fast: &str, live: &str, second: &str, reserved: &[&str]) -> Option<String> {
     let second = clock(simplified(second).as_deref().unwrap_or(second));
     if second.contains('\n') || fancy!(r"(.{2,12})\1{3,}").is_match(&second).unwrap_or(true) {
@@ -409,7 +402,8 @@ pub(super) fn choose(fast: &str, live: &str, second: &str, reserved: &[&str]) ->
         "",
         false,
     );
-    let supported = vocabulary(fast, &second, live, reserved);
+    let mut supported = vocabulary(fast, &second, live, reserved);
+    consensus::restore(&mut supported, [&second, "", live], reserved, &[]);
     if !guard::protected(&supported, &second)
         || reserved
             .iter()
@@ -575,5 +569,20 @@ mod tests {
             choose(fast, live, &live.replace("至于下", "至")).unwrap(),
             fast.trim_end_matches('。')
         );
+    }
+
+    #[test]
+    fn corroborated_english_does_not_override_protected_details() {
+        let first = "周四不要发送关于 develment 的报告。";
+        let corrected = first.replace("develment", "development");
+        assert_eq!(choose(first, "", &corrected).as_ref(), Some(&corrected));
+        for other in [
+            corrected.replace("不要", ""),
+            corrected.replace("周四", "周五"),
+            corrected.replace("development", "deployment"),
+        ] {
+            assert!(choose(first, "", &other).is_none());
+        }
+        assert!(super::choose(first, "", &corrected, &["develment"]).is_none());
     }
 }

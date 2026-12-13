@@ -21,7 +21,7 @@ impl Sample {
         let mut sample = Self::default();
         let mut forced = false;
         for line in input.lines() {
-            match serde_json::from_str(&line?)? {
+            match Message::parse(line?.as_bytes())? {
                 Message::Segment { mut part, .. } => {
                     for draft in [&mut sample.baseline, &mut sample.draft] {
                         if forced && draft.ends_with('。') {
@@ -37,7 +37,12 @@ impl Sample {
                             baseline(&part.prepared);
                             vec![]
                         } else {
-                            part.candidates(prefs, baseline)
+                            let nearby = [text::tail(&sample.draft, 160)];
+                            part.candidates(
+                                prefs,
+                                if prefs.use_context { &nearby } else { &[] },
+                                baseline,
+                            )
                         };
                     sample.raw = join(sample.raw, &part.raw);
                     sample.draft = join(sample.draft, &part.prepared);
@@ -73,6 +78,36 @@ impl Sample {
 mod tests {
     use super::*;
     use crate::voice::Segment;
+
+    #[test]
+    fn a_reused_short_clip_only_votes_once() {
+        let original = "开始 dital transformation";
+        let alternative = "开始 digital transformation";
+        let run = |live: &str| {
+            let part = Segment {
+                raw: original.into(),
+                prepared: original.into(),
+                alternate: alternative.into(),
+                local: alternative.into(),
+                live: live.into(),
+                ..Segment::default()
+            };
+            let mut buffer = serde_json::to_vec(&Message::Segment { end: 32_000, part }).unwrap();
+            buffer.push(b'\n');
+            serde_json::to_writer(&mut buffer, &Message::Done(false, vec![])).unwrap();
+            Sample::read(&mut buffer.as_slice(), &Settings::default()).unwrap()
+        };
+        let single = run("");
+        assert_eq!(single.draft, original);
+        assert!(
+            single
+                .decisions
+                .iter()
+                .flat_map(|d| &d.options)
+                .all(|item| { item.features[9] == 0. && item.features[12] == 0. })
+        );
+        assert_eq!(run(alternative).draft, alternative);
+    }
 
     #[test]
     fn literals_survive_multiple_boundaries() {

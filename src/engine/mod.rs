@@ -31,7 +31,7 @@ pub fn run() -> Result<(), String> {
     bus::run(attach)
 }
 
-fn attach(object: &Object) -> Result<(), String> {
+fn attach(object: &Object) -> Result<crate::install::session::Idle, String> {
     let engine = Rc::new(RefCell::new(Engine {
         panel: Panel(object.downgrade()),
         composer: Composer::new(Settings::load())?,
@@ -131,7 +131,14 @@ fn attach(object: &Object) -> Result<(), String> {
             result
         });
     }
-    Ok(())
+    Ok(Box::new(move || {
+        engine.try_borrow().is_ok_and(|e| {
+            e.composer.is_empty()
+                && e.job.is_none()
+                && e.saving.is_none()
+                && !(e.learner.pending() && e.can_learn())
+        })
+    }))
 }
 struct Engine {
     panel: Panel,
@@ -242,6 +249,10 @@ impl Engine {
             "reset" => self.reset(),
             "focus-out" | "focus-out-id" | "disable" => self.blur(),
             "destroy" => {
+                // A manual source switch can beat the normal three-second timer.
+                if self.learner.pending() && self.can_learn() {
+                    self.learner.flush();
+                }
                 self.job = None;
                 self.notice = None;
                 self.strip.hide()

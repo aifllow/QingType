@@ -196,7 +196,7 @@ fn verify(dir: &Path, bytes: &[u8], version: &str, asset: &Asset) -> Result<Path
     Ok(deb)
 }
 
-fn location() -> Option<PathBuf> {
+pub(super) fn location() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     (exe == Path::new(SYSTEM) || exe == super::data().canonicalize().ok()?.join("app/qingyan"))
         .then_some(exe)
@@ -211,6 +211,45 @@ fn temporary(parent: &Path) -> Result<tempfile::TempDir, String> {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(parent)
         .map_err(|_| "无法创建更新目录".into())
+}
+
+fn dependencies(deb: &Path) -> Result<(), String> {
+    let deps = super::output(
+        command("/usr/bin/dpkg-deb")
+            .arg("-f")
+            .arg(deb)
+            .arg("Depends"),
+    )
+    .map_err(|_| INVALID)?;
+    let run = |mode| {
+        command("/bin/sh")
+            .args([
+                "-c",
+                include_str!("../../packaging/dependencies"),
+                "qingyan",
+                mode,
+                &deps,
+            ])
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|_| "无法检查系统依赖")
+    };
+    let result = run("update")?;
+    match result.status.code() {
+        Some(0) if run("check")?.status.success() => Ok(()),
+        Some(126) => Err("已取消安装依赖，保留原版".into()),
+        _ => {
+            let detail = String::from_utf8_lossy(&result.stderr);
+            let missing = detail.lines().next().unwrap_or("请检查 APT");
+            let action = detail
+                .lines()
+                .nth(1)
+                .filter(|line| line.starts_with("请在可授权的终端"))
+                .unwrap_or("请授权安装依赖后重试。");
+            Err(format!("未更新，{missing}。{action}"))
+        }
+    }
 }
 
 pub fn install_version(version: &str) -> Result<String, String> {
@@ -236,6 +275,7 @@ pub fn install_version(version: &str) -> Result<String, String> {
             _ => return Err("系统更新失败，请重新检查更新或通过 APT 安装".into()),
         }
     } else {
+        dependencies(&deb)?;
         super::output(
             Command::new("/usr/bin/dpkg-deb")
                 .arg("-x")
@@ -256,7 +296,9 @@ pub fn install_version(version: &str) -> Result<String, String> {
         super::output(Command::new(app).args(["install", "--app-only"]))
             .map_err(|_| "轻言更新失败，请检查安装目录和磁盘空间")?;
     }
-    Ok(format!("轻言已更新至 {version}，请注销后重新登录"))
+    super::reminder::remember(None);
+    let _ = super::session::INSTALLED.set(version.to_owned());
+    Ok(version.to_owned())
 }
 
 pub fn apply(version: Option<&str>) -> Result<(), String> {
@@ -310,6 +352,56 @@ mod tests {
         assert!(!newer("0.0.0"));
         for version in ["9.2", "9.02.0", "+9.2.0", "9.2.0.0", "9.2.0-rc1", "9.2.0/"] {
             assert!(numbers(version).is_none());
+        }
+    }
+
+    #[test]
+    fn dependency_probe_handles_versions_and_rejects_apt_actions() {
+        let root = tempfile::tempdir().unwrap();
+        let query = root.path().join("dpkg-query");
+        fs::write(
+            &query,
+            r#"#!/bin/sh
+case "$3" in
+    absent) exit 1 ;;
+    partial) echo 'unpacked 2.0' ;;
+    *) echo 'installed 2.0' ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(query, fs::Permissions::from_mode(0o700)).unwrap();
+        let check = |spec: &str| {
+            Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    include_str!("../../packaging/dependencies"),
+                    "probe",
+                    "check",
+                    spec,
+                ])
+                .env("PATH", format!("{}:/usr/bin:/bin", root.path().display()))
+                .output()
+                .unwrap()
+        };
+        assert!(
+            check("liba1 (>= 1.4),\n libstdc++6 (>= 2), libb")
+                .status
+                .success()
+        );
+        let result = check("liba, absent, libb (>= 3), partial");
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("absent libb partial"));
+        for invalid in [
+            "",
+            "--force",
+            "/tmp/test.deb",
+            "foo-",
+            "foo+",
+            "foo | bar",
+            "foo;echo",
+        ] {
+            assert!(!check(invalid).status.success(), "{invalid}");
         }
     }
 

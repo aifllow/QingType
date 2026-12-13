@@ -29,9 +29,9 @@ fn path(name: &str) -> Option<String> {
     runtime().join(name).into_os_string().into_string().ok()
 }
 
-fn offline(name: &str, hints: String) -> Option<Offline> {
+fn offline(name: &str, hints: String, threads: i32) -> Option<Offline> {
     let mut cfg = OfflineRecognizerConfig::default();
-    cfg.model_config.num_threads = 2;
+    cfg.model_config.num_threads = threads;
     cfg.decoding_method = Some("greedy_search".into());
     if name == "sense" {
         cfg.model_config.tokens = path("tokens.txt");
@@ -128,7 +128,7 @@ impl Review {
             let Some(_guard) = slot(if model == "qwen17" { 5120 } else { 3328 }) else {
                 return;
             };
-            let Some(asr) = offline(&model, hints) else {
+            let Some(asr) = offline(&model, hints, 2) else {
                 return;
             };
             for job in tasks {
@@ -187,6 +187,9 @@ impl Phrase {
             let latest = evidence::strip(&hypothesis.text);
             if !latest.is_empty() && latest != self.live {
                 self.live = latest;
+                if finish {
+                    return Ok(());
+                }
                 let (mut text, echo) = evidence::preview(
                     &self.live,
                     &hypothesis.tokens,
@@ -197,7 +200,6 @@ impl Phrase {
                 }
                 if let Some(next) = self.recheck
                     && let Some(asr) = offline
-                    && !finish
                 {
                     if now < next {
                         return Ok(());
@@ -255,14 +257,25 @@ pub fn worker() -> io::Result<()> {
     let mut source = io::stdin().lock();
     let mut header = String::new();
     source.read_line(&mut header)?;
-    let (model, hints) = serde_json::from_str(&header)?;
-    let loader = thread::spawn(|| offline("sense", String::new()));
+    let (model, hints): (Option<String>, String) = serde_json::from_str(&header)?;
+    let smart = model.is_some();
+    // Only the interactive recognizer gets a short CPU burst. Batch replay already
+    // runs several workers, and the optional review can overlap the main pass.
+    let loader = thread::spawn(move || {
+        let cores = thread::available_parallelism().map_or(2, usize::from);
+        let asr = offline("sense", String::new(), (cores / 2).clamp(1, 8) as i32);
+        if smart {
+            crate::text::lexicon::current();
+        }
+        asr
+    });
     let (online, vad) = online()?;
     run(source, &online, &vad, None, Some(loader), model, hints)
 }
 
 pub fn transcribe(paths: impl Iterator<Item = String>) -> io::Result<()> {
-    let model = offline("sense", String::new()).ok_or_else(|| io::Error::other("缺少听写模型"))?;
+    let model =
+        offline("sense", String::new(), 2).ok_or_else(|| io::Error::other("缺少听写模型"))?;
     let (online, vad) = online()?;
     for path in paths {
         let super::capture::Input::Wav(wav) =
@@ -342,16 +355,37 @@ fn run(
         {
             offline = loader.take().and_then(|h| h.join().ok().flatten());
         }
-        phrase.update(online, loaded.or(offline.as_ref()), boundary)?;
+        let recognizer = loaded.or(offline.as_ref());
+        if !boundary {
+            phrase.update(online, recognizer, false)?;
+        }
         if boundary && phrase.stream.is_some() {
-            let mut part = loaded
-                .or(offline.as_ref())
-                .and_then(|asr| evidence::correct(asr, &phrase.audio, smart))
-                .unwrap_or_else(|| Segment {
-                    raw: phrase.live.clone(),
-                    prepared: phrase.live.clone(),
-                    ..Segment::default()
-                });
+            // Flushing the final streaming frames and decoding the complete audio
+            // use different models. Join both before voting on any spelling.
+            let audio = std::mem::take(&mut phrase.audio);
+            let parallel =
+                loaded.is_none() && thread::available_parallelism().is_ok_and(|n| n.get() >= 12);
+            let speculate = parallel
+                && (phrase.live.is_empty() || phrase.live.bytes().any(|b| b.is_ascii_alphabetic()));
+            let complete =
+                || recognizer.and_then(|asr| evidence::correct(asr, &audio, smart, speculate));
+            let result = thread::scope(|scope| {
+                let job = if parallel && recognizer.is_some() {
+                    thread::Builder::new().spawn_scoped(scope, complete).ok()
+                } else {
+                    None
+                };
+                phrase.update(online, None, true)?;
+                match job {
+                    Some(job) => job.join().map_err(|_| io::Error::other("复听中断")),
+                    None => Ok(complete()),
+                }
+            })?;
+            let mut part = result.unwrap_or_else(|| Segment {
+                raw: phrase.live.clone(),
+                prepared: phrase.live.clone(),
+                ..Segment::default()
+            });
             if part.raw.chars().any(char::is_alphanumeric) {
                 if (optional.is_some() || review.is_some())
                     && evidence::needs_review(&part.raw, &phrase.live)
@@ -361,10 +395,7 @@ fn run(
                         review = Some(Review::begin(name, words));
                     }
                     if let Some(review) = &review {
-                        let _ = review.requests.try_send(Request {
-                            id,
-                            audio: phrase.audio,
-                        });
+                        let _ = review.requests.try_send(Request { id, audio });
                     }
                 }
                 part.live = phrase.live;

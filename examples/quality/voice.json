@@ -1,9 +1,9 @@
 {
   "false_edits": 0,
   "final_errors": 2,
-  "final_p95_ms": 2569,
-  "max_process_mib": 649,
-  "p95_ms": 2580,
+  "final_p95_ms": 1341,
+  "max_process_mib": 650,
+  "p95_ms": 1344,
   "raw_errors": 3,
   "samples": 6,
   "digest": "d96a78e9949b3a19ffc4372df83a9c1ca098b34c3d5e25032cf9edd70dff816b"

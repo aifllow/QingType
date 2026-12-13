@@ -1,8 +1,10 @@
 pub mod industry;
+mod legacy;
 pub mod lexicon;
 mod models;
 mod registry;
 pub mod reminder;
+pub(crate) mod session;
 pub mod update;
 use crate::config::{data, runtime};
 pub use models::{PACKS, Pack, download, import};
@@ -184,12 +186,10 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let mut registry = if models_only || app_only {
         None
     } else {
-        Some(registry::Registry::open()?)
+        Some(registry::Registry::open(remove)?)
     };
     let result = (|| -> Result<()> {
-        if (remove || has("--replace"))
-            && let Some(r) = &mut registry
-        {
+        if remove && let Some(r) = &mut registry {
             r.activate(&mut tx, false)?;
             let _ = writeln!(std::io::stdout(), "旧引擎已卸载");
         }
@@ -228,6 +228,8 @@ pub fn run(args: Vec<String>) -> Result<()> {
         "{}",
         if remove {
             "轻言已卸载，个人数据已保留"
+        } else if !models_only && !app_only {
+            session::status(env!("CARGO_PKG_VERSION")).hint()
         } else {
             "轻言已就绪"
         }

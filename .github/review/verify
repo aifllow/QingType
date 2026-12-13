@@ -10,6 +10,7 @@ base=lexicon/v2/industry
 rev=$(jq -er 'map(.version) | unique | select(length==1) | first' "$base/catalog.json")
 cargo run --release --locked --example industry -- check "$rev" "$RUNNER_TEMP/raw" "$base"
 cargo test --release --locked --all-targets
+cargo run --release --locked --example ready -- --check
 cargo run --release --locked --example typing -- --packs "$base"
 cargo run --release --locked --example typing
 cargo run --release --locked --example typing -- --learn

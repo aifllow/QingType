@@ -341,7 +341,9 @@ impl Engine {
                 .unwrap_or_default();
             let (send, recv) = std::sync::mpsc::channel();
             self.saving = Some(recv);
+            let guard = crate::install::session::SaveGuard::start();
             let _ = std::thread::Builder::new().spawn(move || {
+                let _saving = guard;
                 let ok = samples::save(&pcm, &j.raw, &j.draft, &value, meta).is_ok();
                 let _ = send.send(ok);
             });

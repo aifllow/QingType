@@ -15,6 +15,7 @@
 [公共词库](docs/sources.md)包含万象数据和 Kubernetes 中文文档提取的搭配（CC BY 4.0）、THUOCL 与 Linguist 数据（MIT）。[流行词候选](docs/trends.md)取自中文网络梗词库和万象基础词表（CC BY 4.0），只使用通过审核的词形与读音。[行业包](docs/industry.md)按需下载。署名、修订、许可和修改说明见各自的来源页及 [MIT 原文](docs/licenses/)。
 
 公共包的排序参数用 Holy Lovenia 等的 ASCEND 训练，按 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 单独提供。TaiMECS 和 AISHELL-1 只用于评测。[原始语料](docs/corpus.md)不随包分发。
+[整句排序实验](https://github.com/aifllow/QingType/blob/v1.8.0/docs/training.md)使用 Tatoeba 贡献者的普通话句子与万象注音资料。训练数据、教师标注和实验权重不随包分发。
 
 ## 可选组件
 

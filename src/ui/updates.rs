@@ -1,7 +1,33 @@
 use super::*;
-use crate::install::{lexicon, reminder, update};
+use crate::install::{lexicon, reminder, session, update};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// Once the user leaves the update panel, returning to it must not revive a
+// pending automatic switch. The download and installation may still finish.
+fn watch_foreground(button: gtk::Button) -> Option<(Arc<AtomicBool>, impl FnOnce())> {
+    let window = button.root().and_downcast::<gtk::Window>()?;
+    if !window.is_active() || !button.is_mapped() {
+        return None;
+    }
+    let visible = Arc::new(AtomicBool::new(true));
+    let active = visible.clone();
+    let focus = window.connect_is_active_notify(move |w| {
+        if !w.is_active() {
+            active.store(false, Ordering::Release);
+        }
+    });
+    let mapped = visible.clone();
+    let unmap = button.connect_unmap(move |_| mapped.store(false, Ordering::Release));
+    Some((visible, move || {
+        window.disconnect(focus);
+        button.disconnect(unmap);
+    }))
+}
 
 struct Updates {
     next: RefCell<Option<String>>,
@@ -28,6 +54,11 @@ impl Updates {
         }
         let selected = self.next.borrow().clone().filter(|_| install);
         let updating = selected.is_some();
+        let foreground = if updating {
+            watch_foreground(button.clone())
+        } else {
+            None
+        };
         button.set_sensitive(false);
         button.set_label(if updating {
             "正在更新…"
@@ -58,13 +89,43 @@ impl Updates {
             .unwrap_or_else(|_| Err("操作中断，请重试".into()));
             match result {
                 Ok((next, note)) => {
-                    view.show(&button, next, &note);
                     if updating {
+                        let version = note;
+                        button.set_label("正在加载…");
+                        let visible = foreground.as_ref().map(|(flag, _)| flag.clone());
+                        let state = gio::spawn_blocking(move || {
+                            if let Some(flag) = visible
+                                && flag.load(Ordering::Acquire)
+                                && crate::install::enabled()
+                            {
+                                session::refresh(
+                                    session::target(),
+                                    session::Request::Automatic(&flag),
+                                )
+                            } else {
+                                session::status(session::target())
+                            }
+                        })
+                        .await
+                        .unwrap_or(session::State::Unknown);
+                        view.show(
+                            &button,
+                            None,
+                            &format!(
+                                "已安装 {version}。{}重新打开设置窗口可使用新版界面。",
+                                state.hint()
+                            ),
+                        );
                         button.set_label("已安装");
                         button.set_sensitive(false);
+                    } else {
+                        view.show(&button, next, &note);
                     }
                 }
                 Err(err) => view.show(&button, None, &err),
+            }
+            if let Some((_, disconnect)) = foreground {
+                disconnect();
             }
         });
     }
@@ -221,6 +282,20 @@ pub(super) fn build(ui: &Ui, compact: &adw::Breakpoint) -> gtk::MenuButton {
         message,
         dot,
     });
+    if update::installed() && crate::install::enabled() {
+        let context = ui.clone();
+        glib::spawn_future_local(async move {
+            let state = gio::spawn_blocking(|| session::status(session::target())).await;
+            if matches!(state, Ok(session::State::Legacy | session::State::Switch)) {
+                context.overlay.add_toast(
+                    adw::Toast::builder()
+                        .title("旧版轻言仍在运行，请到「组件」加载新版")
+                        .timeout(8)
+                        .build(),
+                );
+            }
+        });
+    }
     let latest = reminder::latest();
     view.show(
         &button,

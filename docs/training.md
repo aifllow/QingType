@@ -1,0 +1,50 @@
+# 整句候选排序实验
+
+按键确定读音，解码器给出几种写法，小模型只调整它们的顺序。正确的句子没进候选时，排序解决不了问题。这是本轮实验里最重要的限制。
+
+## 实测
+
+在开发验证集上，6,022 条里有 906 条的正确答案根本没进候选。保留这些失败，比较第 12 轮的结果。每行的起点都是按音节分隔的 libime 候选，和[逐键输入](verification.md)的条件不同。
+
+| 方案 | 首选正确 | 挽回 | 新增错误 | 单组排序 P95 |
+| --- | ---: | ---: | ---: | ---: |
+| 原始顺序 | 3,716 | — | — | — |
+| 小型 Transformer | 4,237 | 673 | 152 | 0.028 ms |
+| 加入 800 组教师标注 | 4,225 | 656 | 147 | 0.027 ms |
+
+教师使用本地 [Qwen3 4B](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF)，每批 40 题，只给拼音和打乱顺序的候选。800 题答对 588 题。在这些训练行上，原句占 75% 权重，教师选择占 25%。这次教师参与后少误改了 5 句，也少挽回了 17 句。两份权重均留在实验目录，1.8 不加载它们。
+
+[单层网络](../examples/train/student.rs)有 784 个可训练参数，输入是 16 维的字频、相邻字、音节和位置特征。单头双向注意力把查询和键的线性变换合并为一个矩阵。训练使用候选组交叉熵和 Adam。另有约 2.5 MiB 的统计表。计时从已有候选开始，包含特征提取，不含解码、界面或模型加载。
+
+## 本地复测
+
+在[构建环境](build.md)中准备以下文件。实验只读公开数据，不读输入记录。
+
+- [Tatoeba 普通话详细句表](https://downloads.tatoeba.org/exports/per_language/cmn/)保留句子编号和作者信息。[下载页](https://tatoeba.org/en/downloads)说明许可与署名要求。使用 2026 年 12 月 12 日的压缩包，后续滚动更新会改变结果。
+- [万象](https://github.com/amzxyz/rime-wanxiang-data/tree/216495b15990cb5402078dfdd6d1a499c7b5a788/dicts)的 `zi.dict.yaml` 和 `jichu.dict.yaml` 放进 `dist/dict`。作者 amzxyz，[CC BY 4.0](https://github.com/amzxyz/rime-wanxiang-data/blob/216495b15990cb5402078dfdd6d1a499c7b5a788/LICENSE-SCOPE.md)。用于推导读音和频次。
+
+```sh
+set -eu
+mkdir -p dist/experiment
+cd dist
+echo 'aa78ac9fe4686e3a2b366251d5d1d4a84caa0b05b3a8a96aa4d833893b6171ed  cmn_sentences_detailed.tsv.bz2' | sha256sum -c -
+jq -r '.sha256 | to_entries[] | select(.key == "zi.dict.yaml" or .key == "jichu.dict.yaml") | "\(.value)  dict/\(.key)"' ../examples/industry/sources.json | sha256sum -c -
+cd ..
+cargo build --locked --release --example train
+train=target/release/examples/train
+bzcat dist/cmn_sentences_detailed.tsv.bz2 | "$train" prepare dist/dict /dev/null > dist/experiment/phrases.tsv
+"$train" decode < dist/experiment/phrases.tsv > dist/experiment/train.tsv
+"$train" fit dist/experiment/train.tsv dist/dict /dev/null dist/experiment/plain
+"$train" evaluate dist/experiment/train.tsv dist/experiment/plain/model-11.json
+```
+
+`prepare` 转简体、去重，取 4–12 字纯中文句，排除仓库中的整句测试。可用额外的排除表代替第一个 `/dev/null`，每行一个目标文本的 SHA-256 小写摘要，计算时不含换行。解码后有 59,688 行。按原句编号末位 0 留作验证，其余行统计词频，有正确候选的 45,324 组参与梯度更新。训练日志只诊断候选中有答案的 5,116 组，完整结果用 `evaluate` 计算。系统解码器偶尔会调整同分候选的顺序。另一次逐行解码有 7 条训练行的候选不同，验证行未变。
+
+第二个 `/dev/null` 可换成制表符分隔的「句子编号、教师选择」。只在训练集取候选内的标注。原句、教师标注、频次表和权重均不随软件分发。
+
+## 研究与取舍
+
+- [PERT](https://arxiv.org/abs/2205.11737) 和[拼音约束的中文 GPT](https://aclanthology.org/2022.acl-long.133/)启发了候选与排序分工。全拼、双拼和简拼分开统计。
+- 参考 [TinyBERT](https://arxiv.org/abs/1909.10351) 做教师对照。本实验只使用最终选择，未蒸馏中间层。
+- 参考 [GeneInput](https://aclanthology.org/2024.findings-acl.218/) 和 [Gboard 新词发现](https://research.google/blog/improving-gboard-language-models-via-private-federated-analytics/)，把[实际上屏结果](../examples/ready.rs)和[公共新词审核](trends.md)分开。个人纠正只留本机。
+- [Apple 语音专名研究](https://machinelearning.apple.com/research/retrieval-asr)给了听写另一条思路。轻言结合附近出现的名称、同位置的识别结果与词库核对拼写。相同模型的重复结果只算一次。

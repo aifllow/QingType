@@ -51,7 +51,9 @@ unsafe extern "C" {
     fn ibus_text_append_attribute(s: Ptr, kind: u32, value: u32, start: u32, end: i32);
 }
 
-pub fn run(attach: impl Fn(&Object) -> Result<(), String> + 'static) -> Result<(), String> {
+pub fn run(
+    attach: impl Fn(&Object) -> Result<crate::install::session::Idle, String> + 'static,
+) -> Result<(), String> {
     let main = glib::MainLoop::new(None, false);
     let quit = main.clone();
     let (bus, conn, factory, engine_type) = unsafe {
@@ -69,6 +71,7 @@ pub fn run(attach: impl Fn(&Object) -> Result<(), String> + 'static) -> Result<(
         quit.quit();
         None
     });
+    let refresh = crate::install::session::Engine::watch(&main, &conn);
     let serial = Cell::new(0u64);
     factory.connect_local("create-engine", false, move |args| {
         let mut result = Value::from_type(engine_type);
@@ -84,7 +87,10 @@ pub fn run(attach: impl Fn(&Object) -> Result<(), String> + 'static) -> Result<(
                 .property("has-focus-id", true)
                 .build();
             match attach(&engine) {
-                Ok(()) => unsafe {
+                Ok(idle) => unsafe {
+                    if let Some(refresh) = &refresh {
+                        refresh.attach(&engine, idle);
+                    }
                     glib::gobject_ffi::g_value_set_object(
                         result.to_glib_none_mut().0,
                         engine.as_ptr(),

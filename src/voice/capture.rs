@@ -208,7 +208,7 @@ fn connect(session: &Session, retry: bool) -> io::Result<(Process, UnixStream)> 
 
 impl Capture {
     fn pump(&mut self, session: &mut Session, retry: bool) -> io::Result<String> {
-        let (_worker, mut pipe) = connect(session, retry)?;
+        let (worker, mut pipe) = connect(session, retry)?;
         let mut reader = BufReader::new(pipe.try_clone()?);
         let mut bytes = Vec::new();
         let mut writing = true;
@@ -282,7 +282,7 @@ impl Capture {
                     Err(e) => return Err(e),
                     Ok(_) => (),
                 }
-                let message: Message = serde_json::from_slice(&bytes)?;
+                let message = Message::parse(&bytes)?;
                 bytes.clear();
                 last_message = Instant::now();
                 match message {
@@ -290,6 +290,9 @@ impl Capture {
                     Message::Segment { end, .. } => self.window.confirm(end)?,
                     Message::Checking => self.input.stop(),
                     Message::Done(quiet, edits) => {
+                        // The worker has sent its final result. Its model teardown
+                        // can overlap delivery of the completed text.
+                        let _ = std::thread::Builder::new().spawn(move || drop(worker));
                         session.review(edits);
                         let device_failed = unexpected_eof
                             && match &mut self.input {

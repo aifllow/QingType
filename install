@@ -1,8 +1,73 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$(readlink -f "$0")")"
-bin=target/release/qingyan
-if [ ! -x "$bin" ] || [ -n "$(find src assets build.rs Cargo.toml Cargo.lock -type f ! -name tests.rs -newer "$bin" -print -quit)" ]; then
-    cargo build --locked --release
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+mode=install
+if [ "${1:-}" = --check ]; then
+    [ "$#" = 1 ] || fail '--check 需单独使用'
+    mode=check
 fi
+[ "$(id -u)" != 0 ] || fail '请以桌面用户运行。仅在 APT 安装依赖时需要授权。'
+[ "$(dpkg --print-architecture)" = amd64 ] &&
+    ( . /etc/os-release; [ "$ID" = ubuntu ] && [ "$VERSION_ID" = 26.04 ] ) ||
+    fail '当前版本支持 Ubuntu 26.04 amd64'
+[ ! -f /usr/share/ibus/component/qingyan.xml ] ||
+    fail '已安装系统版，请从轻言的组件页启用或用 APT 更新。'
+case ":${XDG_CURRENT_DESKTOP:-}:" in
+    *:GNOME:*) ;;
+    *) fail '请在 GNOME 桌面会话中运行。' ;;
+esac
+[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || fail '未检测到桌面会话总线，请在 GNOME 终端运行。'
+case "$*" in
+    --uninstall|--detach)
+        installed="${XDG_DATA_HOME:-$HOME/.local/share}/qingyan/app/qingyan"
+        # Older uninstallers restart the entire IBus service.
+        if [ -x "$installed" ]; then
+            version=$("$installed" --version 2>/dev/null || :)
+            if [ -n "$version" ] && dpkg --compare-versions "${version##* }" ge 1.8.0; then
+                exec "$installed" install "$1"
+            fi
+        fi ;;
+    *)
+        case "${GTK_IM_MODULE:-}:${XMODIFIERS:-}" in
+            *fcitx*) fail '检测到 Fcitx，请先在系统中选择 IBus。轻言不会修改默认输入框架。' ;;
+        esac ;;
+esac
+
+bin=target/release/qingyan
+expected_version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+current_binary() {
+    [ -x "$bin" ] && [ "$("$bin" --version 2>/dev/null || :)" = "轻言 $expected_version" ]
+}
+deps=$(awk '/^Depends: / {sub(/^Depends: /, ""); on=1} on && /^[A-Za-z-]+:/ {exit} on {print}' packaging/control)
+build=no
+tools_ready() {
+    for tool in rustc cargo; do
+        version=$("$tool" --version 2>/dev/null | awk 'NR == 1 {print $2}')
+        [ -n "$version" ] && dpkg --compare-versions "$version" ge 1.93 || return 1
+    done
+}
+if ! current_binary || [ -n "$(find src assets build.rs Cargo.toml Cargo.lock packaging/dependencies -type f ! -name tests.rs -newer "$bin" -print -quit)" ]; then
+    build=yes
+    deps="$deps, build-essential, pkg-config, libgtk-4-dev, libadwaita-1-dev, libimepinyin-dev, libimecore-dev, libfcitx5utils-dev, libboost-dev, dbus-daemon, tar, bzip2"
+    tools_ready || deps="$deps, rustc (>= 1.93), cargo (>= 1.93)"
+fi
+if [ "${XDG_SESSION_TYPE:-}" = wayland ]; then
+    deps="$deps, xwayland"
+fi
+printf 'Ubuntu 26.04 amd64 · GNOME · %s · IBus\n' "${XDG_SESSION_TYPE:-桌面会话}"
+sh packaging/dependencies "$mode" "$deps"
+if [ "$mode" = check ]; then
+    echo '依赖已齐全'
+    exit 0
+fi
+sh packaging/dependencies check "$deps"
+if [ "$build" = yes ]; then
+    if ! tools_ready; then
+        PATH=/usr/bin:$PATH
+        tools_ready || fail '需要 Rust 和 Cargo 1.93 或更新版本'
+    fi
+    cargo build --locked --release --target-dir target
+fi
+current_binary || fail '已构建的轻言版本与源码不一致，已停止安装。'
 exec "$bin" install "$@"

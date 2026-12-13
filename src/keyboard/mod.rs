@@ -1,4 +1,5 @@
 mod editing;
+mod ime;
 mod learning;
 mod mixed;
 mod pinyin;
@@ -170,8 +171,8 @@ impl Composer {
     fn open(prefs: Settings, data: &Path) -> Result<Self, String> {
         let context = data.join("runtime/context");
         let model = (prefs.semantic && context.is_dir())
-            .then(|| std::thread::spawn(move || Model::load(&context)));
-        let sentences = sentence::Sentences::new();
+            .then(|| Model::load(&context))
+            .flatten();
         text::lexicon::current();
         crate::install::industry::warmup();
         let mut decoder = Decoder::new()?;
@@ -185,8 +186,8 @@ impl Composer {
             decoder,
             memory: Memory::new(data),
             spelling,
-            model: model.and_then(|t| t.join().ok().flatten()),
-            sentences,
+            model,
+            sentences: sentence::Sentences::new(),
             transient: false,
             prose: true,
             keys: String::new(),

@@ -30,6 +30,61 @@ fn expanded(word: &str, candidate: &str) -> bool {
         && word.bytes().all(|b| letters.any(|c| c == b))
 }
 
+// CTC decoding sometimes drops one interior wordpiece or repeats its ending.
+fn wordpiece(raw: &str, full: &str) -> bool {
+    if raw.len() < 5 || full.len() < 6 {
+        return false;
+    }
+    if let Some(extra) = raw.strip_prefix(full) {
+        return (2..full.len()).contains(&extra.len())
+            && (full.ends_with(extra) || extra.len() >= 3 && full[1..].contains(extra));
+    }
+    let Some(gap @ 1..=4) = full.len().checked_sub(raw.len()) else {
+        return false;
+    };
+    (raw.len() >= 6 || gap == 1)
+        && (2..=raw.len() - 2).any(|i| raw[..i] == full[..i] && raw[i..] == full[i + gap..])
+}
+
+// Two clipped readings can jointly cover a word. Use only a prefix and
+// suffix actually heard at this position, never a nearest dictionary match.
+fn combine<'a>(dict: &'a lexicon::Lexicon, a: &str, b: &str) -> Option<&'a str> {
+    if !(5..=20).contains(&a.len())
+        || !(5..=20).contains(&b.len())
+        || a.len().abs_diff(b.len()) > 3
+        || a.starts_with(b)
+        || b.starts_with(a)
+        || dict.canonical(b).is_some()
+        || terms::established(b)
+        || terms::ENGLISH.acronyms.contains(b)
+    {
+        return None;
+    }
+    let mut best = None;
+    let mut full = String::with_capacity(a.len().min(b.len()) + 4);
+    for (left, right) in [(a, b), (b, a)] {
+        for len in a.len().max(b.len()) + 1..=a.len().min(b.len()) + 4 {
+            for i in 2.max(len - right.len())..=left.len().min(len - 2) {
+                full.clear();
+                full.push_str(&left[..i]);
+                full.push_str(&right[right.len() - (len - i)..]);
+                if let Some((word, 100..)) = dict.lookup(&full)
+                    && word == full
+                    && [a, b]
+                        .iter()
+                        .all(|s| word.starts_with(*s) || wordpiece(s, word))
+                {
+                    if best.is_some_and(|prior| prior != word) {
+                        return None;
+                    }
+                    best = Some(word);
+                }
+            }
+        }
+    }
+    best
+}
+
 fn tokens<'a>(s: &'a str, reserved: &[&str]) -> Vec<Match<'a>> {
     terms::english()
         .find_iter(s)
@@ -95,7 +150,18 @@ fn fragments<'a>(
     names.next().is_none().then_some(name)
 }
 
-pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str]) {
+fn nearby_names<'a>(nearby: &[&'a str], reserved: &[&str]) -> Vec<&'a str> {
+    nearby
+        .iter()
+        .filter(|s| !crate::text::sensitive(s))
+        .flat_map(|s| tokens(s, reserved))
+        .map(|m| m.as_str())
+        .filter(|w| w.len() >= 5 && terms::brand(w))
+        .take(32)
+        .collect()
+}
+
+pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str], nearby: &[&str]) {
     if !text.bytes().any(|c| c.is_ascii_alphabetic())
         || readings.iter().all(|s| s.is_empty())
         || crate::text::sensitive(text)
@@ -104,9 +170,10 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str])
     }
     let dict = lexicon::current();
     let tracks = readings.map(|s| tokens(s, reserved));
+    let names = nearby_names(nearby, reserved);
     let mut edits = vec![];
     let original = tokens(text, reserved);
-    for &m in &original {
+    for (position, &m) in original.iter().enumerate() {
         let raw = m.as_str();
         let key = raw.to_ascii_lowercase();
         let caps = raw.bytes().all(|b| b.is_ascii_uppercase());
@@ -119,6 +186,38 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str])
             continue;
         }
         let here = context(text, m.range());
+        // A repeated anchor is ambiguous in isolation. Require the entire
+        // sentence scaffold, token position and a long, independently heard
+        // streaming stem before accepting such a match.
+        if !caps
+            && raw[1..] == key[1..]
+            && key.len() >= 6
+            && original.len() == tracks[0].len()
+            && let Some(candidate) = tracks[0].get(position)
+            && let Some(stem) = tracks[2].get(position)
+            && stem.len() >= 6
+            && aligned(here, context(readings[2], stem.range()))
+        {
+            let full = candidate.as_str().to_ascii_lowercase();
+            let heard = stem.as_str().to_ascii_lowercase();
+            if full.len() >= 8
+                && full.starts_with(&key[..3])
+                && expanded(&key, &full)
+                && full.starts_with(&heard[..heard.len() - 1])
+                && !heard.eq_ignore_ascii_case(raw)
+                && dict
+                    .lookup(&full)
+                    .is_some_and(|(name, n)| name == full && n >= 140)
+                && !original
+                    .iter()
+                    .any(|w| w.as_str().eq_ignore_ascii_case(&full))
+                && terms::english().replace_all(text, "#")
+                    == terms::english().replace_all(readings[0], "#")
+            {
+                edits.push((m.range(), candidate.as_str().to_owned()));
+                continue;
+            }
+        }
         if [here.0, here.1]
             .iter()
             .all(|s| s.is_empty() || text.matches(*s).nth(1).is_some())
@@ -146,7 +245,7 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str])
         let mut choices = BTreeMap::<String, (usize, bool)>::new();
         let mut offer = |word: String, track: usize, clear: bool| {
             let (source, accepted) = choices.entry(word).or_insert((track, false));
-            *accepted |= (clear && !confirmed) || *source != track;
+            *accepted |= clear || *source != track;
         };
         for (idx, line) in tracks.iter().enumerate() {
             let other = readings[idx];
@@ -157,7 +256,33 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str])
                     continue;
                 }
                 let first = v.as_str().to_ascii_lowercase();
+                let anchored = here == context(other, v.range())
+                    && here.0.chars().count() == 2
+                    && here.1.chars().count() == 2;
+                // The document may confirm the casing of a rare name, but the
+                // full spelling must also occur in an aligned acoustic reading.
+                if !caps
+                    && !confirmed
+                    && key.len() >= 4
+                    && aligned(here, context(other, v.range()))
+                    && (terms::one_edit(&key, &first) || wordpiece(&key, &first))
+                {
+                    for &name in &names {
+                        if name.eq_ignore_ascii_case(&first)
+                            && dict.canonical(&first).is_none_or(|proper| proper == name)
+                        {
+                            offer(name.into(), idx, true);
+                        }
+                    }
+                }
                 let Some((name, n)) = dict.lookup(&first) else {
+                    if anchored
+                        && !caps
+                        && let Some(full) = combine(&dict, &key, &first)
+                        && !terms::custom(full, reserved)
+                    {
+                        offer(full.into(), idx, true);
+                    }
                     continue;
                 };
                 if !caps
@@ -170,7 +295,7 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str])
                     && let Some((second, 100..)) = dict.lookup(&key[first.len()..])
                     && aligned(here, context(other, v.start()..next.end()))
                 {
-                    offer(format!("{name} {second}"), idx, true);
+                    offer(format!("{name} {second}"), idx, !confirmed);
                 }
                 if name.len() < 3
                     || (caps && !name.bytes().all(|b| b.is_ascii_uppercase()))
@@ -188,8 +313,33 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str])
                     && n >= 110
                     && first[..2] == key[..2]
                     && first.ends_with(&key[key.len() - 1..]);
-                if close || expanded(&key, &first) {
-                    offer(name.into(), idx, strong);
+                let piece =
+                    anchored && !caps && name == first && n >= 110 && wordpiece(&key, &first);
+                // A clipped final word can lack a right-hand anchor. Accept a
+                // longer form only from a full-utterance reading whose entire
+                // surrounding text agrees, with a common lower-case spelling.
+                let clipped = idx == 0
+                    && raw == key
+                    && key.len() >= 4
+                    && first.starts_with(&key)
+                    && (2..=5).contains(&(first.len() - key.len()))
+                    && name == first
+                    && n >= 140
+                    && text[m.end()..]
+                        .chars()
+                        .filter(|c| c.is_alphanumeric())
+                        .take(2)
+                        .count()
+                        <= 1
+                    && text[..m.start()] == other[..v.start()]
+                    && text[m.end()..] == other[v.end()..]
+                    && text.chars().any(|c| matches!(c, '㐀'..='鿿'));
+                if close || expanded(&key, &first) || piece {
+                    offer(
+                        name.into(),
+                        idx,
+                        ((strong || clipped) && !confirmed) || piece,
+                    );
                 }
             }
         }
@@ -215,6 +365,126 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str]) {
+        super::restore(text, readings, reserved, &[]);
+    }
+
+    #[test]
+    fn missing_or_repeated_wordpiece_needs_the_whole_word_and_both_anchors() {
+        assert!(wordpiece("develment", "development"));
+        assert!(wordpiece("developmentment", "development"));
+        assert!(!wordpiece("develop", "development"));
+        assert!(!wordpiece("develer", "development"));
+        assert!(!wordpiece("developmentdevelopment", "development"));
+        for w in ["develment", "developmentment"] {
+            let input = format!("关于 {w} 的计划");
+            let correct = "关于 development 的计划";
+            let mut result = input.clone();
+            restore(&mut result, [&input, "", correct], &[]);
+            assert_eq!(result, correct);
+            for other in ["关于 development 的任务", "开始 development 的计划", ""] {
+                let mut result = input.clone();
+                restore(&mut result, [&input, "", other], &[]);
+                assert_eq!(result, input);
+            }
+            for reserved in [w, "development"] {
+                let mut result = input.clone();
+                restore(&mut result, [&input, "", correct], &[reserved]);
+                assert_eq!(result, input);
+            }
+        }
+    }
+
+    #[test]
+    fn two_partial_readings_need_complementary_letters() {
+        let original = "关于 develment 的计划";
+        let other = "关于 developm 的计划";
+        let mut text = original.to_owned();
+        restore(&mut text, [other, "", ""], &[]);
+        assert_eq!(text, "关于 development 的计划");
+        for (reading, personal) in [
+            (original, ""),
+            ("关于 developm 的任务", ""),
+            ("关于 devlment 的计划", ""),
+            (other, "development"),
+        ] {
+            let mut text = original.to_owned();
+            restore(&mut text, [reading, "", ""], &[personal]);
+            assert_eq!(text, original);
+        }
+    }
+
+    #[test]
+    fn clipped_suffix_requires_a_matching_full_utterance() {
+        let source = "今天讨论 developm。";
+        let full = "今天讨论 development。";
+        let mut text = source.to_owned();
+        restore(&mut text, [full, "", ""], &[]);
+        assert_eq!(text, full);
+        for readings in [
+            ["明天讨论 development。", "", ""],
+            ["", full, ""],
+            [full, "", source],
+        ] {
+            let mut text = source.to_owned();
+            restore(&mut text, readings, &[]);
+            assert_eq!(text, source);
+        }
+    }
+
+    #[test]
+    fn repeated_anchors_require_the_same_position_and_a_long_streaming_stem() {
+        let original = "测试 devent 测试结果";
+        let full = "测试 development 测试结果";
+        let mut text = original.to_owned();
+        restore(&mut text, [full, "", "测试 DEVELOP 测试结果"], &[]);
+        assert_eq!(text, full);
+        for witness in [
+            "",
+            "测试 DEVE 测试结果",
+            "测试 EXAMPLE 测试 DEVELOP",
+            "另外 DEVELOP 无关",
+        ] {
+            let mut text = original.to_owned();
+            restore(&mut text, [full, "", witness], &[]);
+            assert_eq!(text, original);
+        }
+    }
+
+    #[test]
+    fn nearby_brand_must_be_heard_in_the_same_position() {
+        let source = "尝试用 nebulpad 编写";
+        let spelling = "尝试用 nebulapad 编写";
+        let check = |nearby: &str, readings, reserved: &[&str]| {
+            let mut result = source.to_owned();
+            super::restore(&mut result, readings, reserved, &[nearby]);
+            result
+        };
+        let nearby = "文档在 NebulaPad 里打开";
+        assert_eq!(
+            check(nearby, [spelling, "", ""], &[]),
+            "尝试用 NebulaPad 编写"
+        );
+        for context in [
+            "",
+            "之前用 nebulapad 写",
+            "口令 NebulaPad",
+            "路径 /opt/NebulaPad",
+            "同时用 NebulaPad、NebulapAd",
+        ] {
+            assert_eq!(check(context, [spelling, "", ""], &[]), source);
+        }
+        for readings in [
+            ["尝试用 nebulapad 观看", "", ""],
+            [spelling, source, ""],
+            ["安装 nebulapad 编写", "", ""],
+            ["", "", ""],
+        ] {
+            assert_eq!(check(nearby, readings, &[]), source);
+        }
+        assert_eq!(check(nearby, [spelling, "", ""], &["NebulaPad"]), source);
+    }
 
     #[test]
     fn two_different_fragments_must_support_one_name() {
