@@ -2,8 +2,10 @@
   <img src="assets/icon.svg" width="76" alt="">
   <h1>QingType · 轻言</h1>
   <p>A Chinese input method for Ubuntu, with mixed Chinese and English typing and optional offline dictation.</p>
-  <p><a href="https://github.com/aifllow/QingType/releases/latest">Download .deb</a> · <a href="docs/media/qingtype.mp4">48-second demo</a> · <a href="README.md">中文</a></p>
-  <a href="docs/media/qingtype.mp4"><img src="docs/media/show.webp" width="720" alt="Mixed typing, offline dictation and custom shortcuts"></a>
+  <p><a href="https://github.com/aifllow/QingType/releases/latest">Download .deb</a> · <a href="https://aifllow.github.io/QingType/A.html?watch">48-second demo</a> · <a href="README.md">中文</a></p>
+  <a href="https://aifllow.github.io/QingType/A.html?watch"><img src="docs/media/show.webp" width="720" alt="Mixed typing, offline dictation and custom shortcuts"></a>
+  <p><a href="https://aifllow.github.io/QingType/strip.mp4"><img src="docs/media/floating.webp" width="760" alt="The floating bar shows the next key to press as you type, dictate or review."></a><br>
+  <a href="https://aifllow.github.io/QingType/strip.mp4">Watch the floating bar</a>　·　<a href="https://aifllow.github.io/QingType/">Explore the themes</a></p>
 </div>
 
 Try typing **我用 Rust 写代码** without switching keyboards. Enter `woyongRustxiedaima` in full Pinyin or `woysRustxpddma` in Xiaohe Shuangpin. Press Space once. QingType keeps the capital R and adds the spaces around Rust.
@@ -36,7 +38,7 @@ Click the version in the top left to update QingType, refresh the [public dictio
 | Enter while composing | Insert the letters as typed |
 | Esc | Discard the pending text |
 
-For dictation, open **组件**, select **离线听写** (about 419 MiB), review the terms and download. Switch to another input source and back to QingType. Focus a text field and hold F8 to speak, release to preview and press Space to insert. [Watch the voice indicator](docs/media/hud.mp4).
+For dictation, open **组件**, select **离线听写** (about 419 MiB), review the terms and download. Switch to another input source and back to QingType. Focus a text field and hold F8 to speak, release to preview and press Space to insert. [Watch the voice indicator](https://aifllow.github.io/QingType/strip.mp4).
 
 Typing, speech recognition and editing run locally. QingType learns from repeated corrections in similar contexts. You can review and delete individual entries under **偏好 → 学习**. Ordinary dictation does not save audio files. Confirmed test recordings are kept locally, up to five at a time, and removed at the next cleanup after 24 hours. Update checks contact GitHub without sending your text, word lists or audio. Please report issues using invented examples.
 

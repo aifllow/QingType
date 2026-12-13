@@ -2,8 +2,10 @@
   <img src="assets/icon.svg" width="64" alt="">
   <h1>轻言 · QingType</h1>
   <p>给 Ubuntu 的中文输入法。全拼、小鹤双拼，遇到英文接着打。装好离线听写，按住 F8 就能说。</p>
-  <p><a href="https://github.com/aifllow/QingType/releases/latest"><strong>下载 Ubuntu 版</strong></a>　·　<a href="#安装">怎么装</a>　·　<a href="docs/media/qingtype.mp4">看 48 秒短片</a>　·　<a href="docs/guide.md">使用指南</a>　·　<a href="README.en.md">English</a></p>
-  <a href="docs/media/qingtype.mp4"><img src="docs/media/show.webp" width="900" alt="轻言短片。中英混打、按住 F8 离线听写、用四个字母调出常用回复"></a>
+  <p><a href="https://github.com/aifllow/QingType/releases/latest"><strong>下载 Ubuntu 版</strong></a>　·　<a href="#安装">怎么装</a>　·　<a href="https://aifllow.github.io/QingType/A.html?watch">看 48 秒短片</a>　·　<a href="docs/guide.md">使用指南</a>　·　<a href="README.en.md">English</a></p>
+  <a href="https://aifllow.github.io/QingType/A.html?watch"><img src="docs/media/show.webp" width="900" alt="轻言短片。中英混打、按住 F8 离线听写、用四个字母调出常用回复"></a>
+  <p><a href="https://aifllow.github.io/QingType/strip.mp4"><img src="docs/media/floating.webp" width="760" alt="悬浮条会跟着输入变。选词、录音、整理，下一步按哪个键，一眼就知道。"></a><br>
+  <a href="https://aifllow.github.io/QingType/strip.mp4">看 15 秒悬浮条演示</a>　·　<a href="https://aifllow.github.io/QingType/">三套外观</a></p>
 </div>
 
 **写「我用 Rust 写代码」，你会切几次输入法？**
@@ -13,6 +15,12 @@
 我做轻言的起因，说来有点好笑，就是懒。我用惯了小鹤双拼，换台电脑，又得选方案、找词库、把常用的术语添一遍。后来想，要是这些事能少做几遍，我就可以把心思放在要写的话上了。
 
 自己用了好一阵，觉得顺手，索性打个包，分享给大家。谢谢开源社区的前辈们铺好的路。如果你也在找一款简单的输入法，轻言恰好能帮上忙，甚幸。
+
+## 不用背一串快捷键
+
+刚开始拼，悬浮条会提示怎么切换双拼和全拼。按住 F8 听写，它就变成声波和计时器。松手看稿，按 Tab 对照原话，空格确认，Esc 放弃。上面的动图用三套外观演示这些状态。
+
+在「偏好 → 外观」里，可以让它跟着光标，停在屏幕边缘，或只看桌面顶栏。
 
 ## 打到最后，才发现中间多敲了一个 f
 
@@ -30,7 +38,7 @@
   <a href="docs/media/orbit.webp"><img src="docs/media/orbit.webp" width="32%" alt="日常，紫色轨迹"></a>
 </p>
 
-左起是 **流光、声场、日常**。打开[偏好 → 外观](docs/guide.md#切换外观)，边打边试。明暗还可以单独调，悬浮条也跟着换。
+左起是 **流光、声场、日常**。打开[偏好 → 外观](docs/guide.md#切换外观)，边打边试。明暗可以单独调。也能先看[流光](https://aifllow.github.io/QingType/A.html)、[声场](https://aifllow.github.io/QingType/B.html)和[日常](https://aifllow.github.io/QingType/C.html)的短片。
 
 ## 安装
 
@@ -61,7 +69,7 @@
 
 说到「推送到 GitHub 的仓库」，你可以在预览里核对专名和大小写。轻言会对照几次识别的结果，再看前后说了什么。自己添的项目名优先。
 
-[看悬浮条演示](docs/media/hud.mp4)　·　[听写和确认](docs/guide.md#听写和确认)
+[看悬浮条演示](https://aifllow.github.io/QingType/strip.mp4)　·　[听写和确认](docs/guide.md#听写和确认)
 
 ## 一口气说完
 
