@@ -5,7 +5,9 @@ pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn context_model(c: &qingyan::keyboard::Composer) -> Result<&'static str> {
     let name = c.semantic_model();
-    if env::var_os("QINGTYPE_MSIME").is_some_and(|v| v == "1") && name != Some("MSIME-25M") {
+    if env::var_os("QINGTYPE_MSIME").is_some_and(|v| {
+        v == "1" && name != Some("MSIME-25M") || v == "8" && name != Some("MSIME-8M")
+    }) {
         return Err("实验排序模型未启用，请检查编译特性、处理器和权重".into());
     }
     Ok(name.unwrap_or("关闭"))

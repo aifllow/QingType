@@ -443,3 +443,34 @@ fn expanding_long_input_keeps_visible_candidates() {
             .eq(&first)
     );
 }
+
+#[test]
+fn spelling_evidence_can_only_promote_compatible_words() {
+    for (a, b) in [
+        ("今天五点", "今天五天"),
+        ("明天开会", "后天开会"),
+        ("不能去", "能不去"),
+        ("三张车票", "四张车票"),
+        ("请确认", "请不确认"),
+    ] {
+        assert!(!preserves_markers(a, b));
+    }
+    let fix = |text: &str| Choice {
+        text: text.into(),
+        corrected: "jintianwudian".into(),
+        ..Choice::default()
+    };
+    let mut choices = vec![Choice::default(), fix("今天五天")];
+    insert_fix(&mut choices, fix("今天五点"), true);
+    assert_eq!(choices[0].text, "今天五点");
+    let mut second = vec![Choice::default(), fix("今天五点见")];
+    insert_fix(&mut second, fix("今天五点建"), true);
+    assert_eq!(second[0].text, "今天五点见");
+    let mut full = fix("今天五点见");
+    full.mode = Mode::Full;
+    let mut mixed = vec![Choice::default(), full];
+    insert_fix(&mut mixed, fix("今天五点建"), true);
+    assert_eq!(mixed[0].mode, Mode::Double);
+    assert_eq!(mixed[0].text, "今天五点建");
+    assert_eq!(mixed[2].mode, Mode::Full);
+}

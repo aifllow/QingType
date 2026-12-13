@@ -223,6 +223,13 @@ impl Workspace {
             #[weak]
             window,
             move |p| {
+                for theme in crate::config::Theme::ALL {
+                    if theme == p.theme {
+                        window.add_css_class(theme.class());
+                    } else {
+                        window.remove_css_class(theme.class());
+                    }
+                }
                 let manager = adw::StyleManager::default();
                 if p.light {
                     window.remove_css_class("night");

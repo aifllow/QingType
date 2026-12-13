@@ -2,19 +2,22 @@ pub(super) use super::ime::Sentences;
 use super::{Choice, Mode, PAGE, Reading, han, protected};
 use std::sync::LazyLock;
 
-fn keep_native(primary: &str, first: &str, second: Option<&str>, n: usize, margin: f32) -> bool {
-    static PHRASES: LazyLock<Vec<&str>> =
-        LazyLock::new(|| super::pinyin::phrases().map(|(word, _, _)| word).collect());
+pub(super) fn quantities_match(primary: &str, first: &str, isolated: bool) -> bool {
     static QUANTITY: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?:第|周|星期|礼拜)?[〇零幺一二三四五六七八九十百千万亿两]+(?:小时|分钟|公斤|公里|[年个月日号周天时点分秒元角块岁次件份张位台层页斤米吨])?").unwrap()
     });
+    QUANTITY.find_iter(primary).all(|m| {
+        (!isolated && m.as_str().chars().count() == 1) || first.get(m.range()) == Some(m.as_str())
+    })
+}
+
+fn keep_native(primary: &str, first: &str, second: Option<&str>, n: usize, margin: f32) -> bool {
+    static PHRASES: LazyLock<Vec<&str>> =
+        LazyLock::new(|| super::pinyin::phrases().map(|(word, _, _)| word).collect());
     if primary == first || n == 4 && margin < 0.65 || n > 8 && margin < 0.3 {
         return true;
     }
-    if QUANTITY
-        .find_iter(primary)
-        .any(|m| first.get(m.range()) != Some(m.as_str()))
-    {
+    if !quantities_match(primary, first, true) {
         return true;
     }
     let before = protected(primary);

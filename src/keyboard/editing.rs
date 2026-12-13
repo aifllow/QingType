@@ -321,7 +321,7 @@ impl Composer {
             {
                 hint = h;
             }
-            let previous = if pos > 0 && !segmented {
+            let previous = if pos > 0 && !segmented && original.corrected.is_empty() {
                 original.text.as_str()
             } else {
                 ""

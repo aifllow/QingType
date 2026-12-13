@@ -2,9 +2,11 @@ use super::{
     Choice, Mode, han,
     pinyin::{self, Decoder},
     semantic::Model,
+    sentence::Sentences,
 };
 use std::{
     collections::{HashMap, HashSet},
+    hash::{BuildHasher, RandomState},
     rc::Rc,
     sync::LazyLock,
 };
@@ -32,10 +34,64 @@ static NEAR: LazyLock<[[bool; 26]; 26]> = LazyLock::new(|| {
     pos.map(|(x, y)| pos.map(|(a, b)| (x, y) != (a, b) && (x - a).pow(2) + (y - b).pow(2) <= 25))
 });
 
+pub(super) fn near(a: u8, b: u8) -> bool {
+    NEAR[(a - b'a') as usize][(b - b'a') as usize]
+}
+
+// A deletion usually has several neighbours. Store the original code once
+// and describe each shortened key by the position of its omitted letter.
+#[derive(Default)]
+struct Deletions {
+    codes: Vec<Rc<str>>,
+    buckets: Vec<u32>,
+    rows: Vec<(u32, u32)>,
+    hash: RandomState,
+}
+
+impl Deletions {
+    fn index(&mut self) {
+        let size = self.codes.iter().map(|s| s.len()).sum::<usize>();
+        self.rows.reserve_exact(size);
+        self.buckets = vec![u32::MAX; size.next_power_of_two()];
+        let mut short = String::with_capacity(MAX_WORD);
+        for (word, code) in self.codes.iter().enumerate() {
+            for i in 0..code.len() {
+                if i > 0 && code.as_bytes()[i] == code.as_bytes()[i - 1] {
+                    continue;
+                }
+                short.clear();
+                short.push_str(&code[..i]);
+                short.push_str(&code[i + 1..]);
+                let bucket = self.hash.hash_one(short.as_str()) as usize & (self.buckets.len() - 1);
+                let next = std::mem::replace(&mut self.buckets[bucket], self.rows.len() as u32);
+                self.rows
+                    .push(((word * MAX_WORD + i).try_into().unwrap(), next));
+            }
+        }
+    }
+
+    fn values(&self, key: &str) -> impl Iterator<Item = &str> {
+        let bucket = self.hash.hash_one(key) as usize & (self.buckets.len() - 1);
+        let mut cursor = self.buckets[bucket];
+        std::iter::from_fn(move || {
+            while let Some(&(entry, next)) = self.rows.get(cursor as usize) {
+                cursor = next;
+                let word = &self.codes[entry as usize / MAX_WORD];
+                let i = entry as usize % MAX_WORD;
+                if word.len() == key.len() + 1 && word[..i] == key[..i] && word[i + 1..] == key[i..]
+                {
+                    return Some(word.as_ref());
+                }
+            }
+            None
+        })
+    }
+}
+
 #[derive(Default)]
 struct Table {
     cost: HashMap<Rc<str>, f64>,
-    deleted: crate::text::table::Table,
+    deleted: Deletions,
     unfinished: HashSet<String>,
     limit: usize,
 }
@@ -56,13 +112,7 @@ impl Table {
                 }
                 3.9 - log.min(13.) * 0.16
             } else {
-                for i in 0..code.len() {
-                    if i > 0 && code.as_bytes()[i] == code.as_bytes()[i - 1] {
-                        continue;
-                    }
-                    let short = code[..i].to_owned() + &code[i + 1..];
-                    table.deleted.push(&short, &code, 0);
-                }
+                table.deleted.codes.push(code.clone());
                 3.1 - log.min(12.) * 0.20
             };
             table.cost.insert(code, cost);
@@ -94,7 +144,7 @@ impl Table {
         costs
     }
 
-    fn repairs(&self, token: &str, mut offer: impl FnMut(&str, f64)) {
+    fn repairs(&self, token: &str, extra: bool, mut offer: impl FnMut(&str, f64)) {
         for key in self.deleted.values(token) {
             offer(
                 key,
@@ -110,15 +160,15 @@ impl Table {
             short.clear();
             short.push_str(&token[..i]);
             short.push_str(&token[i + 1..]);
-            if i > 0 && ch == token.as_bytes()[i - 1] && self.cost.contains_key(short.as_str()) {
-                offer(&short, 0.12);
+            let repeated = i > 0 && ch == token.as_bytes()[i - 1];
+            if (repeated || extra && i > 0 && i + 1 < token.len())
+                && self.cost.contains_key(short.as_str())
+            {
+                offer(&short, if repeated { 0.12 } else { 1.35 });
             }
             for key in self.deleted.values(&short) {
                 let other = key.as_bytes()[i];
-                if NEAR[(ch - b'a') as usize][(other - b'a') as usize]
-                    && key[..i] == token[..i]
-                    && key[i + 1..] == token[i + 1..]
-                {
+                if near(ch, other) && key[..i] == token[..i] && key[i + 1..] == token[i + 1..] {
                     offer(
                         key,
                         match i {
@@ -152,14 +202,18 @@ impl Table {
                 if cost + 0.9 + MIN_GAIN >= ceiling {
                     continue;
                 }
-                self.repairs(&raw[start..stop], |word, penalty| {
-                    let score = cost + self.cost[word] + penalty;
-                    if score + MIN_GAIN < ceiling {
-                        let code = raw[..start].to_owned() + word + &raw[stop..];
-                        let best = result.entry(code).or_insert(score);
-                        *best = best.min(score);
-                    }
-                });
+                self.repairs(
+                    &raw[start..stop],
+                    !ceiling.is_finite() && raw.len() >= 11,
+                    |word, penalty| {
+                        let score = cost + self.cost[word] + penalty;
+                        if score + MIN_GAIN < ceiling {
+                            let code = raw[..start].to_owned() + word + &raw[stop..];
+                            let best = result.entry(code).or_insert(score);
+                            *best = best.min(score);
+                        }
+                    },
+                );
             }
         }
         result
@@ -218,9 +272,9 @@ impl Spelling {
         preferred: Mode,
         partial: bool,
         decoder: &mut Decoder,
-        model: Option<&Model>,
-        prefix: &str,
-    ) -> Option<(Choice, bool)> {
+        mut sentences: Option<&mut Sentences>,
+        context: Option<(&Model, &str)>,
+    ) -> Option<(Choice, bool, Option<Choice>)> {
         let n = raw.len();
         if !(3..=56).contains(&n)
             || !raw.bytes().all(|b| b.is_ascii_lowercase())
@@ -256,20 +310,35 @@ impl Spelling {
             }
         }
         candidates.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let decode = |decoder: &mut Decoder, keys: String, mode, promote| {
-            let ranker = model.filter(|_| promote);
+        let mut decode = |decoder: &mut Decoder, keys: String, mode, promote| {
+            let ranker = context.filter(|_| promote);
             let mut r = decoder.lookup(&keys, mode, if ranker.is_some() { 6 } else { 1 }, true)?;
             let count = r.hint.split_whitespace().count();
             if !han(&r.choices[0].text) || r.choices[0].text.chars().count() != count {
                 return None;
             }
-            if let Some(model) = ranker {
+            if let Some((model, prefix)) = ranker {
                 model.promote(prefix, &mut r.choices, count);
             }
-            let mut item = r.choices.remove(0);
-            item.corrected = keys;
-            item.span = super::Span::All;
-            Some((item, promote))
+            let mut first = r.choices[0].clone();
+            let mut alternate = None;
+            if count >= 5
+                && let Some(s) = &mut sentences
+            {
+                s.combine(&keys, &mut r, false);
+                let mut other = r.choices.remove(0);
+                if first.text != other.text && super::preserves_markers(&first.text, &other.text) {
+                    if ranker.is_none() {
+                        std::mem::swap(&mut first, &mut other);
+                    }
+                    alternate = Some(other);
+                }
+            }
+            for item in std::iter::once(&mut first).chain(&mut alternate) {
+                item.corrected.clone_from(&keys);
+                item.span = super::Span::All;
+            }
+            Some((first, promote, alternate))
         };
         if exact > 4. && (9..=32).contains(&n) {
             let mut ceiling = candidates.first().map_or(exact, |c| c.0.min(exact));
@@ -298,7 +367,7 @@ impl Spelling {
                     sounds.push(hint.replace(' ', "'"));
                 }
                 if sounds.len() == 2 {
-                    let promote = model.is_some()
+                    let promote = context.is_some()
                         && ceiling + 2.0 < exact
                         && ceiling - 2.5 <= 0.45 * n as f64;
                     return decode(decoder, sounds.join("'"), Mode::Full, promote);
@@ -332,4 +401,35 @@ impl Spelling {
         }
         decode(decoder, keys.clone(), *mode, promote)
     }
+}
+
+#[test]
+fn one_omission_preserves_collisions_and_repeated_letters() {
+    let mut index = Deletions {
+        codes: ["nihao", "nihaao", "nihhao", "nixhao", "nihaon"]
+            .map(Rc::from)
+            .into(),
+        ..Default::default()
+    };
+    index.index();
+    let mut values = index.values("nihao").collect::<Vec<_>>();
+    values.sort_unstable();
+    assert_eq!(values, ["nihaao", "nihaon", "nihhao", "nixhao"]);
+    assert_eq!(index.values("nhao").collect::<Vec<_>>(), ["nihao"]);
+    assert_eq!(index.values("nhaoX").count(), 0);
+}
+
+#[test]
+fn an_extra_letter_must_be_inside_a_word_and_opted_in() {
+    let table = Table::new(HashMap::from([("dianhua".into(), (500, 2))]));
+    let offers = |token, extra| {
+        let mut found = false;
+        table.repairs(token, extra, |word, _| found |= word == "dianhua");
+        found
+    };
+    assert!(offers("diankhua", true));
+    assert!(!offers("diankhua", false));
+    assert!(!offers("dianhuak", true));
+    assert!(!offers("kdianhua", true));
+    assert!(offers("dianhhua", false));
 }

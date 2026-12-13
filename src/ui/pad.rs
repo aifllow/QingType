@@ -172,7 +172,10 @@ pub(super) fn build(
         hotkey,
         #[weak]
         improve,
+        #[strong]
+        halo,
         move |p| {
+            halo.appearance(p.theme);
             let key = key_label(&p.voice_key);
             hotkey.set_label(&key);
             let ready = voice::available("sense");

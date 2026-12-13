@@ -39,13 +39,25 @@ fn han(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| matches!(c, '㐀'..='鿿'))
 }
 
-fn protected(s: &str) -> Vec<&str> {
+fn preserves_markers(a: &str, b: &str) -> bool {
+    markers()
+        .find_iter(a)
+        .map(|m| (m.start(), m.as_str()))
+        .eq(markers().find_iter(b).map(|m| (m.start(), m.as_str())))
+        && sentence::quantities_match(a, b, true)
+        && sentence::quantities_match(b, a, true)
+}
+
+fn markers() -> &'static Regex {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
         "今天|明天|昨天|后天|上午|下午|晚上|凌晨|中午|星期|不要|不|没|别|禁止|未|无|[零〇一二三四五六七八九十百千万亿两]"
     ).unwrap()
     });
-    WORDS.find_iter(s).map(|m| m.as_str()).collect()
+    &WORDS
+}
+fn protected(s: &str) -> Vec<&str> {
+    markers().find_iter(s).map(|m| m.as_str()).collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -113,6 +125,24 @@ impl Choice {
     }
 }
 
+fn insert_fix(items: &mut Vec<Choice>, fix: Choice, promote: bool) {
+    let leading = items.first().is_some_and(|c| !c.corrected.is_empty());
+    let matching = items
+        .iter()
+        .position(|v| v.mode == fix.mode && v.corrected == fix.corrected);
+    if promote && !leading {
+        if let Some(i) = matching
+            && preserves_markers(&fix.text, &items[i].text)
+        {
+            items[..=i].rotate_right(1);
+        } else {
+            items.insert(0, fix);
+        }
+    } else if matching.is_none() && !items.iter().any(|v| v.text == fix.text) {
+        items.insert(2.min(items.len()), fix);
+    }
+}
+
 struct Reading {
     mode: Mode,
     n: usize,
@@ -170,12 +200,20 @@ enum Ranking {
     Uer(Box<Model>),
     #[cfg(feature = "experimental-msime")]
     Msime(Box<neural::Neural>),
+    #[cfg(feature = "experimental-msime")]
+    Step(Box<neural::step::Step>),
 }
 
 impl Ranking {
     fn load(folder: &Path, enabled: bool) -> Self {
         if !enabled || !folder.is_dir() {
             return Self::Off;
+        }
+        #[cfg(feature = "experimental-msime")]
+        if std::env::var_os("QINGTYPE_MSIME").is_some_and(|v| v == "8")
+            && let Some(step) = neural::step::Step::load(folder)
+        {
+            return Self::Step(Box::new(step));
         }
         #[cfg(feature = "experimental-msime")]
         if std::env::var_os("QINGTYPE_MSIME").is_some_and(|v| v == "1")
@@ -194,10 +232,21 @@ impl Ranking {
         }
     }
 
+    fn clear(&mut self) {
+        if let Some(m) = self.uer() {
+            m.clear()
+        }
+        #[cfg(feature = "experimental-msime")]
+        if let Self::Step(step) = self {
+            step.clear()
+        }
+    }
     fn width(&self) -> u32 {
         match self {
             #[cfg(feature = "experimental-msime")]
             Self::Msime(_) => 9,
+            #[cfg(feature = "experimental-msime")]
+            Self::Step(_) => 8,
             _ => PAGE as u32,
         }
     }
@@ -257,6 +306,8 @@ impl Composer {
             Ranking::Uer(_) => Some("UER"),
             #[cfg(feature = "experimental-msime")]
             Ranking::Msime(_) => Some("MSIME-25M"),
+            #[cfg(feature = "experimental-msime")]
+            Ranking::Step(_) => Some("MSIME-8M"),
         }
     }
 
@@ -281,9 +332,7 @@ impl Composer {
         if let Some(sentences) = &mut self.sentences {
             sentences.clear();
         }
-        if let Some(model) = self.ranking.uer() {
-            model.clear();
-        }
+        self.ranking.clear();
         self.keys.clear();
         self.hint.clear();
         self.learn_hint.clear();
@@ -309,9 +358,7 @@ impl Composer {
         if let Some(sentences) = &mut self.sentences {
             sentences.clear();
         }
-        if let Some(model) = self.ranking.uer() {
-            model.clear();
-        }
+        self.ranking.clear();
         self.context = Context::default();
         // Modifier keys may interrupt a live composition. Its privacy flags last until clear().
     }
@@ -613,6 +660,7 @@ impl Composer {
                         items.push(Choice::new(revised, active));
                     }
                     if !manual.is_empty() {
+                        adapted = true;
                         items.push(best.choices[0].clone());
                         items.push(Choice::new(manual, active));
                     }
@@ -632,7 +680,9 @@ impl Composer {
                 if items.is_empty() && self.prefs.semantic {
                     let original = best.choices[0].clone();
                     let n = best.hint.split_whitespace().count();
-                    match &self.ranking {
+                    match &mut self.ranking {
+                        #[cfg(feature = "experimental-msime")]
+                        Ranking::Step(step) if expanded => step.promote(&prefix, &mut best),
                         #[cfg(feature = "experimental-msime")]
                         Ranking::Msime(model) if expanded => {
                             model.promote(&prefix, &mut best.choices, n)
@@ -671,22 +721,46 @@ impl Composer {
             }
             items.extend(main);
         }
+        #[cfg(feature = "experimental-msime")]
         if can_correct
+            && !adapted
+            && !self.has_prefix()
+            && !self.transient
+            && !self.literal_context
+            && self.prose
+            && self.prefs.semantic
+            && extra.is_empty()
+            && !self.forgotten
+            && (!exact || active == Mode::Full)
+            && let Ranking::Step(step) = &mut self.ranking
+        {
+            step.repair(&prefix, &raw, &mut items, exact);
+        }
+        if can_correct
+            && !adapted
             && let Some(spelling) = &self.spelling
-            && let Some((fix, promote)) = spelling.suggest(
+            && let Some((fix, promote, alternate)) = spelling.suggest(
                 &raw,
                 Mode::from(self.prefs.mode.as_str()),
                 !exact,
                 &mut self.decoder,
-                self.ranking.uer().filter(|_| self.prefs.semantic),
-                &prefix,
+                self.sentences.as_mut(),
+                self.ranking
+                    .uer()
+                    .filter(|_| self.prefs.semantic)
+                    .map(|m| (m, prefix.as_str())),
             )
-            && (promote || !items.iter().any(|c| c.text == fix.text))
         {
             if items.is_empty() {
                 items.push(Choice::new(raw.clone(), active));
             }
-            items.insert(if promote { 0 } else { 2.min(items.len()) }, fix);
+            insert_fix(&mut items, fix, promote);
+            if let Some(other) = alternate
+                && !items.iter().any(|c| c.text == other.text)
+            {
+                let position = if exact && !promote { PAGE } else { PAGE - 1 };
+                items.insert(position.min(items.len()), other);
+            }
         }
         if mixed
             && raw.len() >= 4

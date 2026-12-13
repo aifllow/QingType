@@ -54,9 +54,32 @@ pub struct Entry {
     pub alias: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Prism,
+    Pulse,
+    #[default]
+    #[serde(other)]
+    Orbit,
+}
+
+impl Theme {
+    pub const ALL: [Self; 3] = [Self::Prism, Self::Pulse, Self::Orbit];
+
+    pub fn class(self) -> &'static str {
+        match self {
+            Self::Prism => "prism",
+            Self::Pulse => "pulse",
+            Self::Orbit => "orbit",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
+    pub theme: Theme,
     pub light: bool,
     pub check_updates: bool,
     pub mode: String,
@@ -86,6 +109,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme: Theme::default(),
             light: false,
             check_updates: true,
             mode: "double".into(),
@@ -115,6 +139,11 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn select_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+        self.light = theme == Theme::Prism;
+    }
+
     fn parse(path: &Path) -> io::Result<Self> {
         let mut obj: serde_json::Map<String, serde_json::Value> = read(path)?;
         if !obj.contains_key("voice_gesture") && obj.get("voice_hold").is_some_and(|v| v == true) {
@@ -167,6 +196,33 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_light_preference_survives_migration() {
+        let file = NamedTempFile::new().unwrap();
+        for light in [true, false] {
+            write(file.path(), &serde_json::json!({"light": light})).unwrap();
+            let p = Settings::parse(file.path()).unwrap();
+            assert_eq!(p.theme, Theme::Orbit);
+            assert_eq!(p.light, light);
+        }
+    }
+
+    #[test]
+    fn theme_and_light_round_trip_independently() {
+        let file = NamedTempFile::new().unwrap();
+        let mut p = Settings::default();
+        for theme in Theme::ALL {
+            p.select_theme(theme);
+            assert_eq!(p.light, theme == Theme::Prism);
+            assert_eq!(serde_json::to_value(theme).unwrap(), theme.class());
+            p.light = !p.light;
+            write(file.path(), &p).unwrap();
+            let saved = Settings::parse(file.path()).unwrap();
+            assert_eq!((saved.theme, saved.light), (theme, p.light));
+        }
+    }
+
     #[test]
     fn migration() {
         let file = NamedTempFile::new().unwrap();

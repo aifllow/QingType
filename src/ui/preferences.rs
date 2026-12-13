@@ -1,5 +1,121 @@
 use super::*;
+use crate::config::Theme;
 use glib::translate::IntoGlib;
+
+fn swatch(theme: Theme) -> gtk::DrawingArea {
+    use gtk::cairo::{LineCap, LinearGradient};
+    use std::f64::consts::PI;
+
+    let preview = gtk::DrawingArea::builder()
+        .content_width(64)
+        .content_height(46)
+        .can_target(false)
+        .build();
+    preview.set_draw_func(move |_, cr, w, h| {
+        let half = (f64::from(w) / 2. - 4.).clamp(23., 58.);
+        cr.translate(f64::from(w) / 2., f64::from(h) / 2.);
+        cr.arc(half - 18., 0., 18., -PI / 2., PI / 2.);
+        cr.arc(18. - half, 0., 18., PI / 2., 1.5 * PI);
+        cr.close_path();
+        let (bg, rim, ink) = match theme {
+            Theme::Prism => (0xffffff, [0x24cf96, 0xffc239, 0xff675d, 0x567bff], 0x326bff),
+            Theme::Pulse => (0x151214, [0x393435, 0xff7748, 0xffb49c, 0x393435], 0xff9167),
+            Theme::Orbit => (0x504486, [0x7961ca, 0xc3acff, 0xa697fc, 0x7160bc], 0xe7dfff),
+        };
+        use super::art::rgb;
+        let [r, g, b] = rgb(bg);
+        cr.set_source_rgb(r, g, b);
+        let _ = cr.fill_preserve();
+        let gradient = LinearGradient::new(-half, 10., half, -10.);
+        for (i, color) in rim.into_iter().enumerate() {
+            let [r, g, b] = rgb(color);
+            gradient.add_color_stop_rgb(i as f64 / 3., r, g, b);
+        }
+        let _ = cr.set_source(gradient);
+        cr.set_line_width(2.);
+        let _ = cr.stroke();
+        let [r, g, b] = rgb(ink);
+        cr.set_source_rgb(r, g, b);
+        cr.set_line_cap(LineCap::Round);
+        cr.set_line_width(3.);
+        for (i, height) in [2., 5., 10., 6., 3., 7., 2.].into_iter().enumerate() {
+            let x = (i as f64 - 3.) * 6.;
+            cr.move_to(x, -height);
+            cr.line_to(x, height);
+        }
+        let _ = cr.stroke();
+    });
+    preview
+}
+
+fn themes(page: &gtk::Box, ui: &Ui) {
+    let choices = line(10);
+    choices.add_css_class("theme-picker");
+    choices.set_homogeneous(true);
+    let mut first = None;
+    for (theme, name) in Theme::ALL.into_iter().zip(["流光", "声场", "日常"]) {
+        let tile = column(4);
+        tile.append(&swatch(theme));
+        let caption = line(4);
+        caption.set_halign(Align::Center);
+        caption.append(&label(name, "heading"));
+        let check = gtk::Image::from_icon_name("object-select-symbolic");
+        caption.append(&check);
+        tile.append(&caption);
+        let control = gtk::ToggleButton::builder()
+            .child(&tile)
+            .css_classes(["theme-choice"])
+            .build();
+        control.update_property(&[gtk::accessible::Property::Label(name)]);
+        if let Some(anchor) = &first {
+            control.set_group(Some(anchor));
+        } else {
+            first = Some(control.clone());
+        }
+        control.connect_toggled(glib::clone!(
+            #[weak]
+            ui,
+            move |button| {
+                if button.is_active() {
+                    ui.save(|p| {
+                        p.select_theme(theme);
+                        Ok(())
+                    });
+                }
+            }
+        ));
+        choices.append(&control);
+        ui.observe(move |p| {
+            check.set_visible(p.theme == theme);
+            if p.theme == theme {
+                control.set_active(true);
+            }
+        });
+    }
+    page.append(&choices);
+
+    let preview = gtk::Overlay::builder()
+        .css_classes(["stage"])
+        .overflow(gtk::Overflow::Hidden)
+        .height_request(145)
+        .build();
+    let halo = art::Halo::new();
+    preview.set_child(Some(&halo.area));
+    let entry = gtk::Entry::builder()
+        .placeholder_text("在这里试试…")
+        .css_classes(["pad", "preview"])
+        .has_frame(false)
+        .valign(Align::Center)
+        .build();
+    entry.connect_changed(glib::clone!(
+        #[strong]
+        halo,
+        move |_| halo.strike()
+    ));
+    ui.observe(move |p| halo.appearance(p.theme));
+    preview.add_overlay(&entry);
+    page.append(&preview);
+}
 
 fn desktop_keys() -> Vec<String> {
     let Some(source) = gio::SettingsSchemaSource::default() else {
@@ -242,6 +358,7 @@ pub(super) fn build(page: &gtk::Box, ui: &Ui) {
     let shared = toggle!(local, shared_learning, "键盘与听写共享纠正习惯");
     memory(&local, ui);
 
+    themes(&appearance, ui);
     let hints = group(&appearance, "");
     toggle!(hints, light, "浅色外观");
     combo!(hints,strip,"悬浮条位置","auto"=>"跟随光标","edge"=>"靠屏幕边缘","off"=>"仅桌面顶栏");

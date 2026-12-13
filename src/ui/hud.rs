@@ -206,6 +206,7 @@ impl Popup {
         self.meter = None;
         if phase == "record" {
             let meter = art::Meter::new();
+            meter.area.add_css_class("waveform");
             row.append(&meter.area);
             self.meter = Some(meter);
             self.timer = label("", "timer");
@@ -337,8 +338,47 @@ impl Popup {
     }
 }
 
+fn watch_appearance(window: &gtk::Window) -> Option<gio::FileMonitor> {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Appearance {
+        theme: crate::config::Theme,
+        light: bool,
+    }
+
+    let path = crate::config::prefs();
+    let watch = gio::File::for_path(&path)
+        .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        .ok();
+    let window = window.clone();
+    let apply = move || {
+        if let Ok(p) = crate::config::read::<Appearance>(&path) {
+            let mode = if p.light { "day" } else { "night" };
+            window.set_css_classes(&[p.theme.class(), mode]);
+        }
+    };
+    apply();
+    if let Some(monitor) = &watch {
+        monitor.connect_changed(move |_, _, _, event| {
+            if matches!(
+                event,
+                gio::FileMonitorEvent::ChangesDoneHint
+                    | gio::FileMonitorEvent::Created
+                    | gio::FileMonitorEvent::MovedIn
+                    | gio::FileMonitorEvent::MovedOut
+                    | gio::FileMonitorEvent::Renamed
+                    | gio::FileMonitorEvent::Deleted
+            ) {
+                apply();
+            }
+        });
+    }
+    watch
+}
+
 pub fn hud() {
     let Ok(popup) = Popup::new() else { return };
+    let _appearance = watch_appearance(&popup.window);
     let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() else {
         return;
     };

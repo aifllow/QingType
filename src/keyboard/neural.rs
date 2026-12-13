@@ -1,3 +1,10 @@
+pub(super) mod step;
+
+#[cfg(target_arch = "x86_64")]
+fn accelerated() -> bool {
+    is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni")
+}
+
 use serde_json::Value;
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
 
@@ -37,11 +44,15 @@ impl<'a> Layers<'a> {
         })
     }
 }
+#[repr(C, align(32))]
+struct Block([i8; 32]);
+
 struct Linear {
-    matrix: Vec<[i8; 32]>,
+    matrix: Vec<Block>,
     scale: Vec<f32>,
     bias: Vec<f32>,
     sums: Vec<i32>,
+    offset: i32,
 }
 impl Linear {
     fn new(weights: &[u8], scale: Vec<f32>, bias: Vec<f32>, k: usize) -> Self {
@@ -51,12 +62,12 @@ impl Linear {
         for j in (0..n).step_by(16) {
             for p in (0..k).step_by(4) {
                 for b in [j, j + 8] {
-                    matrix.push(std::array::from_fn(|i| {
+                    matrix.push(Block(std::array::from_fn(|i| {
                         let row = b + i / 4;
                         let w = weights[row * k + p + i % 4] as i8;
                         sums[row] += 127 * w as i32;
                         w
-                    }))
+                    })))
                 }
             }
         }
@@ -65,6 +76,7 @@ impl Linear {
             scale,
             bias,
             sums,
+            offset: 0,
         }
     }
     fn activation(x: &[f32], k: usize) -> (Vec<i32>, Vec<f32>) {
@@ -81,48 +93,188 @@ impl Linear {
         (packed, scales)
     }
     fn run(&self, x: &[f32]) -> Vec<f32> {
+        let mut y = Vec::new();
+        self.append::<false>(x, &mut y);
+        y
+    }
+    fn append<const GELU: bool>(&self, x: &[f32], out: &mut Vec<f32>) {
         let n = self.bias.len();
         let k = self.matrix.len() * 32 / n;
-        let m = x.len() / k;
-        let (input, scale) = Self::activation(x, k);
-        let mut y = vec![0.; m * n];
-        #[cfg(target_arch = "x86_64")]
-        // Loading is gated on AVX-VNNI. Matrix tiles are eight adjacent packed dot products.
-        unsafe {
-            self.proj::<6>(&input, &scale, &mut y)
+        if x.is_empty() {
+            return;
         }
-        y
+        let m = x.len() / k;
+        let start = out.len();
+        out.resize(start + m * n, 0.);
+
+        #[cfg(target_arch = "x86_64")]
+        // Both loaders require AVX-VNNI. Each input byte uses a zero point of 127.
+        unsafe {
+            let y = &mut out[start..];
+            let (input, scale, correction) = self.pack::<GELU>(x, k);
+            // Broadcast one packed word per row. For short batches, unroll K
+            // instead of replaying the same input until all six rows are full.
+            let done = m / 6 * 6;
+            if done != 0 {
+                self.proj::<6, 1>(&input, &scale[..done], &correction, y, k / 4)
+            }
+            let tail = &input[done * k / 4..];
+            let scale = &scale[done..];
+            let correction = &correction[done..];
+            let dst = &mut y[done * n..];
+            match m - done {
+                1 if k.is_multiple_of(16) => self.proj::<1, 4>(tail, scale, correction, dst, k / 4),
+                2 if k.is_multiple_of(8) => self.proj::<2, 2>(tail, scale, correction, dst, k / 4),
+                3 if k.is_multiple_of(8) => self.proj::<3, 2>(tail, scale, correction, dst, k / 4),
+                4 => self.proj::<4, 1>(tail, scale, correction, dst, k / 4),
+                5 => self.proj::<5, 1>(tail, scale, correction, dst, k / 4),
+                0 => (),
+                _ => self.proj::<1, 1>(tail, scale, correction, dst, k / 4),
+            }
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn pack<const GELU: bool>(&self, x: &[f32], k: usize) -> (Vec<i32>, Vec<f32>, Vec<i32>) {
+        use std::arch::x86_64::*;
+        let mut input = vec![0i32; x.len() / 4];
+        let mut scales = Vec::with_capacity(x.len() / k);
+        let mut correction = Vec::with_capacity(x.len() / k);
+        let mask = _mm256_set1_epi32(if GELU { -1 } else { i32::MAX });
+        // AVX2 packs the 128-bit halves independently. Restore byte order.
+        let order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+        for (row, dst) in x.chunks_exact(k).zip(input.chunks_exact_mut(k / 4)) {
+            let mut peak = [_mm256_set1_ps(1e-10); 4];
+            for block in row.as_chunks::<32>().0 {
+                for i in 0..4 {
+                    let v = unsafe { _mm256_loadu_ps(block[i * 8..].as_ptr()) };
+                    peak[i] = _mm256_max_ps(peak[i], _mm256_and_ps(v, _mm256_castsi256_ps(mask)));
+                }
+            }
+            let peak = _mm256_max_ps(
+                _mm256_max_ps(peak[0], peak[1]),
+                _mm256_max_ps(peak[2], peak[3]),
+            );
+            let peak: [f32; 8] = unsafe { std::mem::transmute::<__m256, [f32; 8]>(peak) };
+            let mut peak = peak.into_iter().fold(1e-10_f32, f32::max);
+            // GELU is increasing on positive inputs and its negative lobe
+            // has magnitude below 0.24. GELU(0.5) > 0.34, so one scalar
+            // evaluation suffices to find the exact post-GELU scale.
+            if !k.is_multiple_of(32) || (GELU && peak < 0.5) {
+                let mut scratch;
+                let values = if GELU {
+                    scratch = row.to_vec();
+                    super::semantic::gelu(&mut scratch);
+                    &scratch
+                } else {
+                    row
+                };
+                let (packed, scale) = Self::activation(values, k);
+                dst.copy_from_slice(&packed);
+                scales.push(scale[0]);
+                correction.push(
+                    self.offset
+                        * packed
+                            .iter()
+                            .flat_map(|p| p.to_ne_bytes())
+                            .map(|a| i32::from(a) - 127)
+                            .sum::<i32>(),
+                );
+                continue;
+            }
+            if GELU {
+                super::semantic::gelu(std::slice::from_mut(&mut peak));
+            }
+            let q = 127. / peak;
+            scales.push(q.recip());
+            let mut sum = _mm256_setzero_si256();
+            for (block, packed) in row
+                .as_chunks::<32>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<8>().0)
+            {
+                let a: [_; 4] = std::array::from_fn(|i| {
+                    let v = unsafe { _mm256_loadu_ps(block[i * 8..].as_ptr()) };
+                    if GELU {
+                        return unsafe { quantized_gelu(v, q) };
+                    }
+                    _mm256_cvttps_epi32(_mm256_add_ps(
+                        _mm256_mul_ps(v, _mm256_set1_ps(q)),
+                        _mm256_set1_ps(127.5),
+                    ))
+                });
+                let lo = _mm256_packus_epi32(a[0], a[1]);
+                let hi = _mm256_packus_epi32(a[2], a[3]);
+                let bytes = _mm256_packus_epi16(lo, hi);
+                sum = _mm256_add_epi32(sum, _mm256_sad_epu8(bytes, _mm256_setzero_si256()));
+                *packed = unsafe {
+                    std::mem::transmute::<__m256i, [i32; 8]>(_mm256_permutevar8x32_epi32(
+                        bytes, order,
+                    ))
+                };
+            }
+            let sum: [i32; 8] = unsafe { std::mem::transmute::<__m256i, [i32; 8]>(sum) };
+            correction.push((sum.iter().sum::<i32>() - 127 * k as i32) * self.offset);
+        }
+        (input, scales, correction)
     }
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avxvnni")]
-    unsafe fn proj<const M: usize>(&self, x: &[i32], scale: &[f32], y: &mut [f32]) {
+    unsafe fn proj<const M: usize, const U: usize>(
+        &self,
+        x: &[i32],
+        scale: &[f32],
+        adjust: &[i32],
+        y: &mut [f32],
+        k: usize,
+    ) {
         use std::arch::x86_64::*;
         let n = self.bias.len();
-        let k = x.len() / scale.len();
+        debug_assert_eq!(scale.len() % M, 0);
+        debug_assert!(k.is_multiple_of(U));
         for (j, tile) in self.matrix.chunks_exact(2 * k).enumerate() {
+            let start = j * 16;
+            let factor = &self.scale[start..][..16];
+            let correction = &self.sums[start..][..16];
+            let bias = &self.bias[start..][..16];
             for lo in (0..scale.len()).step_by(M) {
-                let rows: [&[i32]; M] =
-                    std::array::from_fn(|i| &x[(lo + i).min(scale.len() - 1) * k..]);
-                let mut acc = [[_mm256_setzero_si256(); 2]; M];
-                for (t, w) in tile.as_chunks::<2>().0.iter().enumerate() {
-                    let a = unsafe { _mm256_loadu_si256(w[0].as_ptr().cast()) };
-                    let b = unsafe { _mm256_loadu_si256(w[1].as_ptr().cast()) };
-                    for (sum, row) in acc.iter_mut().zip(rows) {
-                        let v = _mm256_set1_epi32(row[t]);
-                        sum[0] = _mm256_dpbusd_avx_epi32(sum[0], v, a);
-                        sum[1] = _mm256_dpbusd_avx_epi32(sum[1], v, b);
+                let rows: [&[i32]; M] = std::array::from_fn(|i| &x[(lo + i) * k..][..k]);
+                let mut acc = [[[_mm256_setzero_si256(); 2]; M]; U];
+                // Two adjacent eight-lane weights share one input word.
+                for (t, weights) in tile
+                    .as_chunks::<2>()
+                    .0
+                    .as_chunks::<U>()
+                    .0
+                    .iter()
+                    .enumerate()
+                {
+                    for (r, (part, w)) in acc.iter_mut().zip(weights).enumerate() {
+                        // Block has 32-byte alignment and 32 initialized bytes.
+                        let a = unsafe { _mm256_load_si256(w[0].0.as_ptr().cast()) };
+                        let b = unsafe { _mm256_load_si256(w[1].0.as_ptr().cast()) };
+                        for (sum, row) in part.iter_mut().zip(&rows) {
+                            let v = _mm256_set1_epi32(row[t * U + r]);
+                            sum[0] = _mm256_dpbusd_avx_epi32(sum[0], v, a);
+                            sum[1] = _mm256_dpbusd_avx_epi32(sum[1], v, b);
+                        }
                     }
                 }
-                for (i, a) in acc.iter().take(scale.len() - lo).enumerate() {
-                    let start = j * 16;
+                for i in 0..M {
+                    let mut a = acc[0][i];
+                    for part in &acc[1..] {
+                        a[0] = _mm256_add_epi32(a[0], part[i][0]);
+                        a[1] = _mm256_add_epi32(a[1], part[i][1]);
+                    }
                     let dst = &mut y[(lo + i) * n + start..][..16];
-                    let col: [i32; 16] = unsafe { std::mem::transmute(*a) };
+                    let col: [i32; 16] =
+                        unsafe { std::mem::transmute::<[__m256i; 2], [i32; 16]>(a) };
                     let u = scale[lo + i];
-                    let factor = &self.scale[start..][..16];
-                    let correction = &self.sums[start..][..16];
-                    let bias = &self.bias[start..][..16];
+                    let delta = adjust[lo + i];
                     for c in 0..16 {
-                        dst[c] = ((col[c] - correction[c]) as f32) * u * factor[c] + bias[c];
+                        dst[c] =
+                            ((col[c] - correction[c] + delta) as f32) * u * factor[c] + bias[c];
                     }
                 }
             }
@@ -131,7 +283,7 @@ impl Linear {
     fn get(&self, token: usize, i: usize) -> f32 {
         let k = self.matrix.len() * 32 / self.scale.len();
         let idx = (token / 16) * (k / 2) + (i / 4) * 2 + token % 16 / 8;
-        self.matrix[idx][token % 8 * 4 + i % 4] as f32 * self.scale[token]
+        self.matrix[idx].0[token % 8 * 4 + i % 4] as f32 * self.scale[token]
     }
 }
 struct Norm {
@@ -140,18 +292,76 @@ struct Norm {
 }
 impl Norm {
     fn run(&self, x: &[f32]) -> Vec<f32> {
-        let mut y = Vec::with_capacity(x.len());
+        let mut y = vec![0.; x.len()];
         let k = self.scale.len();
-        for row in x.chunks_exact(k) {
+        for (row, dst) in x.chunks_exact(k).zip(y.chunks_exact_mut(k)) {
             let mean = row.iter().sum::<f32>() / k as f32;
             let var = row.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / k as f32;
             let s = (var + 1e-5).sqrt().recip();
-            for (i, v) in row.iter().enumerate() {
-                y.push((v - mean) * s * self.scale[i] + self.bias[i])
+            for (((a, &v), &scale), &bias) in
+                dst.iter_mut().zip(row).zip(&self.scale).zip(&self.bias)
+            {
+                *a = (v - mean) * s * scale + bias;
             }
         }
         y
     }
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn quantized_gelu(a: std::arch::x86_64::__m256, q: f32) -> std::arch::x86_64::__m256i {
+    use std::arch::x86_64::*;
+    let scale = _mm256_set1_ps;
+    // (1+tanh(t))/2 = 1/(1+exp(-2t)). Evaluate exp(z) as
+    // 2^n times a sixth-degree Taylor polynomial on [-ln(2)/2, ln(2)/2].
+    let z = _mm256_mul_ps(
+        _mm256_mul_ps(scale(-1.5957692), a),
+        _mm256_add_ps(
+            scale(1.),
+            _mm256_mul_ps(_mm256_mul_ps(scale(0.044715), a), a),
+        ),
+    );
+    let z = _mm256_min_ps(_mm256_max_ps(z, scale(-32.)), scale(32.));
+    let n = _mm256_cvtps_epi32(_mm256_mul_ps(z, scale(std::f32::consts::LOG2_E)));
+    let nf = _mm256_cvtepi32_ps(n);
+    let r = _mm256_sub_ps(
+        _mm256_sub_ps(z, _mm256_mul_ps(nf, scale(0.693_359_4))),
+        _mm256_mul_ps(nf, scale(-0.00021219444)),
+    );
+    let mut p = scale(1. / 720.);
+    for c in [1. / 120., 1. / 24., 1. / 6., 0.5, 1., 1.] {
+        p = _mm256_add_ps(_mm256_mul_ps(p, r), scale(c));
+    }
+    let two_n = _mm256_castsi256_ps(_mm256_slli_epi32::<23>(_mm256_add_epi32(
+        n,
+        _mm256_set1_epi32(127),
+    )));
+    let y = _mm256_div_ps(a, _mm256_add_ps(scale(1.), _mm256_mul_ps(p, two_n)));
+
+    // Recompute near byte boundaries with the original scalar tanh.
+    // The guard is measured in output bytes, after scaling.
+    let b = _mm256_add_ps(_mm256_mul_ps(y, scale(q)), scale(127.5));
+    let error = _mm256_sub_ps(
+        b,
+        _mm256_round_ps::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(b),
+    );
+    let abs = _mm256_andnot_ps(scale(-0.), error);
+    let check = _mm256_cmp_ps::<_CMP_LE_OQ>(abs, scale(0.0005));
+    let mut mask = _mm256_movemask_ps(check) as u32;
+    let packed = _mm256_cvttps_epi32(b);
+    if mask == 0 {
+        return packed;
+    }
+    let input = unsafe { std::mem::transmute::<__m256, [f32; 8]>(a) };
+    let mut result = unsafe { std::mem::transmute::<__m256i, [i32; 8]>(packed) };
+    while mask != 0 {
+        let i = mask.trailing_zeros() as usize;
+        let mut lane = [input[i]];
+        super::semantic::gelu(&mut lane);
+        result[i] = (lane[0] * q + 127.5) as i32;
+        mask &= mask - 1;
+    }
+    unsafe { std::mem::transmute::<[i32; 8], __m256i>(result) }
 }
 struct Layer {
     ln1: Norm,
@@ -163,7 +373,21 @@ struct Layer {
 }
 impl Layer {
     fn apply(&self, x: &mut [f32], paths: &[Vec<usize>], width: usize, h: usize) {
+        self.append(x, paths, width, h, &mut Vec::new());
+    }
+    fn append(
+        &self,
+        x: &mut [f32],
+        paths: &[Vec<usize>],
+        width: usize,
+        h: usize,
+        kv: &mut Vec<f32>,
+    ) {
         let qkv = self.qkv.run(&self.ln1.run(x));
+        kv.reserve(2 * x.len());
+        for row in qkv.chunks_exact(3 * width) {
+            kv.extend_from_slice(&row[width..]);
+        }
         let mut y = vec![0f32; x.len()];
         let factor = (h as f32).sqrt().recip();
         let mut scores = Vec::with_capacity(48);
@@ -173,13 +397,13 @@ impl Layer {
                 let q = &qkv[3 * p * width + offset..][..h];
                 let v = &mut y[p * width + offset..][..h];
                 for &j in path {
-                    let k = &qkv[(3 * j + 1) * width + offset..][..h];
+                    let k = &kv[2 * j * width + offset..][..h];
                     scores.push(q.iter().zip(k).map(|(a, b)| a * b).sum::<f32>() * factor);
                 }
                 let z = logsumexp(&scores);
                 for (&score, &j) in scores.iter().zip(path) {
                     let prob = (score - z).exp();
-                    for (dst, w) in v.iter_mut().zip(&qkv[(3 * j + 2) * width + offset..]) {
+                    for (dst, w) in v.iter_mut().zip(&kv[(2 * j + 1) * width + offset..]) {
                         *dst += prob * w;
                     }
                 }
@@ -188,9 +412,10 @@ impl Layer {
         for (a, b) in x.iter_mut().zip(self.proj.run(&y)) {
             *a += b;
         }
-        let mut hidden = self.fc.run(&self.ln2.run(x));
-        super::semantic::gelu(&mut hidden);
-        for (a, b) in x.iter_mut().zip(self.out.run(&hidden)) {
+        let hidden = self.fc.run(&self.ln2.run(x));
+        y.clear();
+        self.out.append::<true>(&hidden, &mut y);
+        for (a, b) in x.iter_mut().zip(y) {
             *a += b;
         }
     }
@@ -211,7 +436,7 @@ pub struct Neural {
 impl Neural {
     pub fn load(file: &Path) -> Option<Self> {
         #[cfg(target_arch = "x86_64")]
-        let supported = is_x86_feature_detected!("avxvnni");
+        let supported = accelerated();
         #[cfg(not(target_arch = "x86_64"))]
         let supported = false;
         if !supported || !file.is_file() || file.metadata().ok()?.len() != 25_480_184 {
@@ -374,7 +599,7 @@ impl Neural {
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn packed_projection_handles_partial_tiles() {
-    if !is_x86_feature_detected!("avxvnni") {
+    if !accelerated() {
         return;
     }
     let w = (0..32 * 8).map(|i| i as u8).collect::<Vec<_>>();
@@ -397,4 +622,46 @@ fn refuses_unknown_weights() {
     let file = tempfile::NamedTempFile::new().unwrap();
     file.as_file().set_len(25_480_184).unwrap();
     assert!(Neural::load(file.path()).is_none());
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn fused_projection_matches_scalar_quantization() {
+    if !accelerated() {
+        return;
+    }
+    for k in [8, 256, 1024] {
+        let weights = (0..k * 16)
+            .map(|i| (i * 17 + 31 + i / k * 7) as u8)
+            .collect::<Vec<_>>();
+        let mut layer = Linear::new(&weights, vec![0.25; 16], vec![1.; 16], k);
+        layer.offset = -13;
+        let x = (0..k * 13)
+            .map(|i| match i / k {
+                0 => 0.,
+                1 => -(i as f32) / k as f32,
+                _ => ((i * 1733 % 4201) as f32 - 2301.) / 423.,
+            })
+            .collect::<Vec<_>>();
+        let mut reference = x.clone();
+        super::semantic::gelu(&mut reference);
+        let (packed, scale) = Linear::activation(&reference, k);
+        let mut expected = vec![99.];
+        for (row, &q) in packed.chunks_exact(k / 4).zip(&scale) {
+            for w in weights.chunks_exact(k) {
+                let dot = row
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .zip(w)
+                    .map(|(a, &b)| (i32::from(a) - 127) * (i32::from(b as i8) + layer.offset))
+                    .sum::<i32>();
+                expected.push(dot as f32 * q * 0.25 + 1.);
+            }
+        }
+        for count in 0..=13 {
+            let mut y = vec![99.];
+            layer.append::<true>(&x[..count * k], &mut y);
+            assert_eq!(y, expected[..1 + count * 16]);
+        }
+    }
 }

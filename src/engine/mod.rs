@@ -477,7 +477,8 @@ impl Engine {
             && !c.has_prefix()
             && c.fixed.is_none()
             && !c.literal_context
-            && c.choices[0].corrected.is_empty())
+            && c.choices[0].corrected.is_empty()
+            && c.choices[pos].corrected.is_empty())
         .then(|| {
             if c.choices[pos].shared {
                 c.choices[pos].contextual.clone()

@@ -113,6 +113,7 @@ pub(super) fn offsets(keys: &str, mode: Mode, sounds: &[&str]) -> Option<Vec<usi
 
 #[derive(Default)]
 struct Window {
+    limit: usize,
     sentences: Vec<String>,
     prefixes: Vec<(u32, String)>,
 }
@@ -121,7 +122,7 @@ pub(super) struct Decoder {
     ctx: Handle,
     instance: Handle,
     _user: TempDir,
-    windows: HashMap<(String, Mode, usize), Rc<Window>>,
+    windows: HashMap<(String, Mode), Rc<Window>>,
 }
 
 impl Drop for Decoder {
@@ -245,16 +246,18 @@ impl Decoder {
         }
     }
 
-    fn guess(&mut self) -> bool {
+    fn guess(&mut self, offset: usize) -> bool {
         unsafe {
             pinyin_guess_sentence(self.instance)
-                && pinyin_guess_candidates(self.instance, 0, 2 | 4 | 8 | 16)
+                && pinyin_guess_candidates(self.instance, offset, 2 | 4 | 8 | 16)
         }
     }
 
     fn window(&mut self, keys: &str, mode: Mode, limit: usize, parsed: bool) -> Option<Rc<Window>> {
-        let key = (keys.to_owned(), mode, limit);
-        if let Some(hit) = self.windows.get(&key) {
+        let key = (keys.to_owned(), mode);
+        if let Some(hit) = self.windows.get(&key)
+            && hit.limit >= limit
+        {
             return Some(hit.clone());
         }
         if !parsed {
@@ -263,7 +266,17 @@ impl Decoder {
                 return None;
             }
         }
-        let window = self.candidates(limit)?;
+        // A single choice or an interior block needs whole sentences only.
+        // At the end of the parse libpinyin returns those without sorting
+        // word prefixes. A trailing apostrophe is not a valid boundary.
+        let offset = if limit == 1 && !keys.ends_with('\'') {
+            keys.len()
+        } else {
+            0
+        };
+        // Keep enough prefix choices for a later split of this window.
+        let limit = if limit == 20 { 23 } else { limit };
+        let window = self.candidates(limit, offset)?;
         if window.sentences.is_empty() {
             return None;
         }
@@ -275,16 +288,19 @@ impl Decoder {
         Some(result)
     }
 
-    fn candidates(&mut self, limit: usize) -> Option<Window> {
-        if !self.guess() {
+    fn candidates(&mut self, limit: usize, offset: usize) -> Option<Window> {
+        if !self.guess(offset) {
             return None;
         }
-        let mut window = Window::default();
+        let mut window = Window {
+            limit,
+            ..Window::default()
+        };
         let i = self.instance;
         unsafe {
             let mut count = 0;
             pinyin_get_n_candidate(i, &mut count);
-            for k in 0..count.min(limit as u32) {
+            for k in 0..count.min(limit.max(3) as u32) {
                 let (mut candidate, mut word, mut kind) = (null_mut(), null_mut(), 0);
                 if !pinyin_get_candidate(i, k, &mut candidate)
                     || !pinyin_get_candidate_string(i, candidate, &mut word)
@@ -372,7 +388,11 @@ impl Decoder {
             };
             let mut left = start.saturating_sub(OVERLAP);
             let right = (stop + OVERLAP).min(sounds.len());
-            let size = if start == 0 { limit.max(20) + 3 } else { 3 };
+            let size = if start == 0 && limit > 1 {
+                limit.max(20) + 3
+            } else {
+                1
+            };
             let win = self.window(cut(left, right), mode, size, false);
             if start == 0 {
                 first = win.clone();
@@ -390,7 +410,7 @@ impl Decoder {
                     .skip(1)
                     .take(OVERLAP - 1)
                     .eq(context.chars().skip(1))
-                    && let Some(shifted) = self.window(cut(left + 1, right), mode, 3, false)
+                    && let Some(shifted) = self.window(cut(left + 1, right), mode, 1, false)
                 {
                     let aligned: Vec<_> = shifted
                         .sentences
@@ -415,7 +435,7 @@ impl Decoder {
                 .collect();
             if block.is_empty() {
                 block = self
-                    .window(cut(start, stop), mode, 3, false)?
+                    .window(cut(start, stop), mode, 1, false)?
                     .sentences
                     .clone();
             }
@@ -443,7 +463,7 @@ impl Decoder {
             let points = offsets(&keys[..n], mode, &sounds)?;
             self.parse(&keys[..points[BLOCK + OVERLAP]], mode)?;
         }
-        if !self.guess() {
+        if !self.guess(0) {
             return None;
         }
         let mut c = null_mut();
@@ -459,6 +479,37 @@ impl Decoder {
                 pos += 1;
             }
             Some(pos)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_sentences_match_the_full_candidate_list() {
+        let mut decoder = Decoder::new().unwrap();
+        for (keys, mode) in [
+            ("nihao", Mode::Full),
+            ("jintianxiawuyoukongm", Mode::Full),
+            ("xi'an", Mode::Full),
+            ("xi'an'", Mode::Full),
+            ("jbtmxxwuyzks", Mode::Double),
+            ("jbtmxxwuyzk", Mode::Double),
+        ] {
+            decoder.clear();
+            let sentences = decoder.window(keys, mode, 1, false).unwrap();
+            let all = decoder.window(keys, mode, 20, false).unwrap();
+            assert_eq!(sentences.sentences, all.sentences, "{keys}");
+            assert!(Rc::ptr_eq(
+                &all,
+                &decoder.window(keys, mode, 1, false).unwrap()
+            ));
+            assert!(Rc::ptr_eq(
+                &all,
+                &decoder.window(keys, mode, 23, false).unwrap()
+            ));
         }
     }
 }

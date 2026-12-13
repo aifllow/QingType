@@ -159,6 +159,20 @@ fn accepted(source: &str, output: &str, history: &str) -> bool {
 }
 
 pub(super) fn validate(source: &str, proposed: &str, history: &str) -> String {
+    // Keep word boundaries from dictation when the editor only resegmented letters.
+    let runs = re!(r"[A-Za-z]+(?: +[A-Za-z]+)*");
+    let mut heard = runs.find_iter(source);
+    let proposed = runs.replace_all(proposed, |cap: &regex::Captures| {
+        let word = &cap[0];
+        let join = |s: &str| s.replace(' ', "");
+        heard
+            .next()
+            .map(|m| m.as_str())
+            .filter(|old| old.len() != word.len() && join(old).eq_ignore_ascii_case(&join(word)))
+            .unwrap_or(word)
+            .to_owned()
+    });
+    let proposed = proposed.as_ref();
     let mut original = TERMS.find_iter(source);
     let aligned = std::cell::OnceCell::new();
     let same_frame = || {
@@ -218,6 +232,21 @@ mod tests {
             "不要看 github 的更新，再用 GitLab。",
         ] {
             assert_eq!(validate(s, proposal, ""), s);
+        }
+    }
+
+    #[test]
+    fn keep_word_boundaries_when_restoring_punctuation() {
+        let source = "我想。使用 GitHub 查看 Open Source 项目。";
+        assert_eq!(
+            validate(source, "我想使用 Git Hub 查看 opensource 项目。", ""),
+            "我想使用 GitHub 查看 Open Source 项目。"
+        );
+        for bad in [
+            "我想使用 Git Hub 查看项目。",
+            "我不想使用 Git Hub 查看 opensource 项目。",
+        ] {
+            assert_eq!(validate(source, bad, ""), source);
         }
     }
 

@@ -190,6 +190,44 @@ fn nearby_names<'a>(nearby: &[&'a str], reserved: &[&str]) -> Vec<&'a str> {
         .collect()
 }
 
+// A stutter at the split can leave one extra letter in an otherwise intact compound.
+fn compound<'a>(
+    dict: &'a lexicon::Lexicon,
+    text: &str,
+    pair: &[Match<'_>],
+    witness: &str,
+    heard: &[Match<'_>],
+    reserved: &[&str],
+) -> Option<&'a str> {
+    let (&left, &right) = (pair.first()?, pair.get(1)?);
+    let (a, b) = (left.as_str(), right.as_str());
+    if a.len() < 4
+        || b.len() < 3
+        || a.len() + b.len() > 21
+        || !a.bytes().chain(b.bytes()).all(|c| c.is_ascii_lowercase())
+        || a.as_bytes()[a.len() - 2] != a.as_bytes()[a.len() - 1]
+        || &text[left.end()..right.start()] != " "
+        || !terms::ENGLISH.words.contains(b)
+    {
+        return None;
+    }
+    let full = format!("{}{b}", &a[..a.len() - 1]);
+    let (name, weight) = dict.lookup(&full)?;
+    if weight < 100
+        || name != full
+        || !terms::ENGLISH.words.contains(name)
+        || terms::custom(name, reserved)
+    {
+        return None;
+    }
+    let here = context(text, left.start()..right.end());
+    let mut heard = heard.iter().filter(|v| {
+        v.as_str().eq_ignore_ascii_case(name) && aligned(here, context(witness, v.range()))
+    });
+    heard.next()?;
+    heard.next().is_none().then_some(name)
+}
+
 pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str], nearby: &[&str]) {
     if !text.bytes().any(|c| c.is_ascii_alphabetic())
         || readings.iter().all(|s| s.is_empty())
@@ -200,9 +238,12 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
     let dict = lexicon::current();
     let tracks = readings.map(|s| tokens(s, reserved));
     let names = nearby_names(nearby, reserved);
-    let mut edits = vec![];
+    let mut edits: Vec<(Range<usize>, String)> = vec![];
     let original = tokens(text, reserved);
     for (position, &m) in original.iter().enumerate() {
+        if edits.last().is_some_and(|(span, _)| span.end > m.start()) {
+            continue;
+        }
         let raw = m.as_str();
         let key = raw.to_ascii_lowercase();
         let caps = raw.bytes().all(|b| b.is_ascii_uppercase());
@@ -215,6 +256,17 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
             continue;
         }
         let here = context(text, m.range());
+        if let Some(name) = compound(
+            &dict,
+            text,
+            &original[position..],
+            readings[2],
+            &tracks[2],
+            reserved,
+        ) {
+            edits.push((m.start()..original[position + 1].end(), name.to_owned()));
+            continue;
+        }
         // A repeated anchor is ambiguous in isolation. Require the entire
         // sentence scaffold, token position and a long, independently heard
         // streaming stem before accepting such a match.
@@ -264,7 +316,37 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                     && aligned(here, context(readings[i], v.range()))
             })
         });
-        if !caps && raw[1..] != key[1..] {
+        if caps {
+            if !confirmed
+                && (3..=6).contains(&key.len())
+                && let Some(candidate) = tracks[0].get(position)
+                && let Some(live) = tracks[2].get(position)
+                && candidate.as_str() == live.as_str()
+                && candidate.len() == key.len()
+                && candidate.as_str().bytes().all(|c| c.is_ascii_uppercase())
+                && candidate
+                    .as_str()
+                    .bytes()
+                    .zip(raw.bytes())
+                    .filter(|(a, b)| a != b)
+                    .count()
+                    == 1
+                && dict
+                    .lookup(&candidate.as_str().to_ascii_lowercase())
+                    .is_some_and(|(name, _)| name == candidate.as_str())
+                && here.1.chars().count() == 2
+                && here.1.chars().all(|c| matches!(c, '㐀'..='鿿'))
+                && context(readings[0], candidate.range()).1 == here.1
+                && context(readings[2], live.range()).1 == here.1
+                && !original
+                    .iter()
+                    .any(|w| w.as_str().eq_ignore_ascii_case(candidate.as_str()))
+            {
+                edits.push((m.range(), candidate.as_str().to_owned()));
+            }
+            continue;
+        }
+        if raw[1..] != key[1..] {
             if !confirmed
                 && let Some(name) = fragments(&dict, text, m, readings[0], reserved)
                 && !original
@@ -317,8 +399,7 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                 }
                 // The document may confirm the casing of a rare name, but the
                 // full spelling must also occur in an aligned acoustic reading.
-                if !caps
-                    && !confirmed
+                if !confirmed
                     && key.len() >= 4
                     && aligned(here, there)
                     && (close || wordpiece(&key, &first))
@@ -350,7 +431,6 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                         offer(full.into(), idx, true);
                     }
                     if anchored
-                        && !caps
                         && let Some(full) = combine(&dict, &key, &first)
                         && !terms::custom(full, reserved)
                     {
@@ -358,8 +438,7 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                     }
                     continue;
                 };
-                if !caps
-                    && n >= 100
+                if n >= 100
                     && key.starts_with(&first)
                     && let Some(&next) = line.get(j + 1)
                     && &other[v.end()..next.start()] == " "
@@ -370,23 +449,18 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                 {
                     offer(format!("{name} {second}"), idx, !confirmed);
                 }
-                if name.len() < 3
-                    || (caps && !name.bytes().all(|b| b.is_ascii_uppercase()))
-                    || (!caps && terms::ENGLISH.names.contains(&first))
-                    || !aligned(here, there)
+                if name.len() < 3 || terms::ENGLISH.names.contains(&first) || !aligned(here, there)
                 {
                     continue;
                 }
                 let strong = close
-                    && !caps
                     && key.len() >= 4
                     && first.len() >= 5
                     && name == first
                     && n >= 110
                     && first[..2] == key[..2]
                     && first.ends_with(&key[key.len() - 1..]);
-                let piece =
-                    anchored && !caps && name == first && n >= 110 && wordpiece(&key, &first);
+                let piece = anchored && name == first && n >= 110 && wordpiece(&key, &first);
                 // A clipped final word can lack a right-hand anchor. Accept a
                 // longer form only from a full-utterance reading whose entire
                 // surrounding text agrees, with a common lower-case spelling.
@@ -704,6 +778,47 @@ mod tests {
             let mut text = String::from("comit code");
             restore(&mut text, ["commit code"; 3], &[word]);
             assert_eq!(text, "comit code");
+        }
+    }
+
+    #[test]
+    fn only_a_second_stream_can_rejoin_a_stuttered_compound() {
+        let raw = "今天的 sunn light 很亮";
+        let live = "今天的 SUNLIGHT 很亮";
+        let mut text = raw.to_owned();
+        restore(&mut text, ["", "", live], &[]);
+        assert_eq!(text, "今天的 sunlight 很亮");
+        for (s, witness, personal) in [
+            ("今天的 sun light 很亮", live, ""),
+            ("今天的 sunn。light 很亮", live, ""),
+            ("仓库名是 sunn light 很亮", "仓库名是 SUNLIGHT 很亮", ""),
+            (raw, "其他的 SUNLIGHT 太强", ""),
+            (raw, live, "sunlight"),
+            (raw, live, "sunn"),
+        ] {
+            let mut text = s.to_owned();
+            restore(&mut text, ["", "", witness], &[personal]);
+            assert_eq!(text, s);
+        }
+    }
+
+    #[test]
+    fn acronyms_need_two_witnesses_at_the_same_boundary() {
+        let raw = "这里用 GDU 加速";
+        let full = "这里用 GPU 加速";
+        let mut text = raw.to_owned();
+        restore(&mut text, [full, "", full], &[]);
+        assert_eq!(text, full);
+        for (tracks, personal) in [
+            ([full, full, ""], ""),
+            ([full, "", "这里用 GPU 算法"], ""),
+            ([full, raw, full], ""),
+            ([full, "", full], "GDU"),
+            ([full, "", full], "GPU"),
+        ] {
+            let mut text = raw.to_owned();
+            restore(&mut text, tracks, &[personal]);
+            assert_eq!(text, raw);
         }
     }
 

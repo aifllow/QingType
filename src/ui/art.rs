@@ -1,9 +1,11 @@
 use super::*;
+use crate::config::Theme;
 use gtk::cairo::{Context as Canvas, LinearGradient, RadialGradient};
 use std::{f64::consts::TAU, time::Instant};
 
 #[derive(Default)]
 struct Motion {
+    theme: Cell<Theme>,
     start: Cell<Option<Instant>>,
     phase: Cell<f64>,
     impulse: Cell<f64>,
@@ -30,6 +32,12 @@ impl Halo {
         let state = halo.motion.clone();
         halo.area.connect_map(move |area| state.pulse(area, 1.0));
         halo
+    }
+
+    pub fn appearance(&self, theme: Theme) {
+        if self.motion.theme.replace(theme) != theme {
+            self.motion.pulse(&self.area, 1.);
+        }
     }
 
     pub fn strike(&self) {
@@ -81,59 +89,167 @@ impl Motion {
 fn paint(cr: &Canvas, width: f64, height: f64, motion: &Motion) {
     let t = motion.phase.get();
     let beat = motion.impulse.get();
-    let radius = (width * 0.136).min(height * 0.300);
+    let radius = (width * 0.136).min(height * 0.295);
+    if radius < 1. {
+        return;
+    }
     cr.translate(width - radius * 1.5, height * 0.44);
     cr.scale(radius, radius);
-    let glow = RadialGradient::new(0., 0., 0., 0., 0., 1.52);
-    glow.add_color_stop_rgba(0., 0.10, 0.07, 0.21, 0.64);
-    glow.add_color_stop_rgba(0.38, 0.35, 0.25, 0.61, 0.42);
-    glow.add_color_stop_rgba(0.56, 0.97, 0.61, 0.68, 0.27 + beat * 0.12);
-    glow.add_color_stop_rgba(1., 0.5, 0.51, 1., 0.);
-    let _ = cr.set_source(&glow);
-    let _ = cr.paint();
-    let _ = cr.save();
-    cr.rotate(0.12 * t.sin());
-    cr.set_line_width(1.05 / radius);
-    let ink = LinearGradient::new(-0.35, -1., 0.27, 1.);
-    ink.add_color_stop_rgb(0., 0.54, 0.83, 1.);
-    ink.add_color_stop_rgb(0.29, 0.68, 0.61, 1.);
-    ink.add_color_stop_rgb(0.52, 1., 0.80, 0.99);
-    ink.add_color_stop_rgb(0.76, 1., 0.55, 0.36);
-    ink.add_color_stop_rgb(1., 1., 0.84, 0.59);
-    let _ = cr.set_source(&ink);
-    for n in 0..54 {
-        let u = n as f64 * TAU / 54.;
-        for k in 0..=128 {
-            let a = k as f64 * TAU / 128.;
-            let ripple = (a * 3. + t + u).sin() * (0.082 + beat * 0.034);
-            let r = 0.825
-                + ripple
-                + 0.108 * (u - a * 2. + t * 2.).cos()
-                + 0.057 * (a * 4. - t).cos()
-                + 0.05 * beat;
-            let x = r * a.cos() + 0.091 * (u + a + t).sin();
-            let y = r * a.sin() + 0.096 * (u - a).cos();
-            if k == 0 {
-                cr.move_to(x, y)
-            } else {
-                cr.line_to(x, y)
-            }
-        }
-        cr.close_path();
-        let _ = cr.stroke();
-    }
-    let _ = cr.restore();
     cr.set_line_cap(gtk::cairo::LineCap::Round);
-    cr.set_line_width(0.054);
-    cr.set_source_rgba(1., 1., 1., 0.97);
-    for (n, base) in [0.025, 0.12, 0.227, 0.09, 0.033].into_iter().enumerate() {
-        let x = (n as f64 - 2.) * 0.098;
+    let theme = motion.theme.get();
+    let (r, g, b) = match theme {
+        Theme::Pulse => (1., 0.31, 0.12),
+        Theme::Prism => (0.32, 0.63, 1.),
+        Theme::Orbit => (0.66, 0.46, 1.),
+    };
+    let glow = RadialGradient::new(0., 0., 0.27, 0., 0., 1.47);
+    glow.add_color_stop_rgba(0., r, g, b, 0.44 + 0.24 * beat);
+    glow.add_color_stop_rgba(1., r, g, b, 0.);
+    let _ = cr.set_source(glow);
+    let _ = cr.paint();
+    let pulse = 1. + beat * 0.065;
+    cr.scale(pulse, pulse);
+    match theme {
+        Theme::Pulse => {
+            for i in -28..=28 {
+                let x = f64::from(i) / 22.;
+                let envelope = (x * 1.22).cos().max(0.);
+                let h = envelope * (0.18 + (0.18 + 0.28 * beat) * (x * 9. - t * 3.).sin().abs());
+                cr.set_source_rgba(1., 0.47 + 0.24 * envelope, 0.32, 0.18 + envelope);
+                cr.set_line_width(0.018);
+                cr.move_to(x, -h);
+                cr.line_to(x, h);
+                let _ = cr.stroke();
+            }
+            lens(cr, 0.78, [0x643a32, 0x1e1216, 0x100d0e, 0x874432], t);
+            lens(cr, 0.60, [0xffd5a5, 0xff7846, 0xef4217, 0xff8456], t);
+            cr.set_source_rgb(1., 1., 1.);
+            cr.set_line_width(0.041);
+            cr.arc(0., -0.18, 0.104, TAU / 2., TAU);
+            cr.arc(0., -0.006, 0.104, 0., TAU / 2.);
+            cr.close_path();
+            cr.move_to(0.20, -0.01);
+            cr.arc(0., -0.01, 0.20, 0., TAU / 2.);
+            cr.move_to(0., 0.19);
+            cr.line_to(0., 0.29);
+            cr.move_to(-0.09, 0.29);
+            cr.line_to(0.09, 0.29);
+            let _ = cr.stroke();
+            return;
+        }
+        Theme::Prism => {
+            lens(cr, 0.92, [0xffffff, 0xdefaff, 0x83a6ff, 0xe5bdff], t);
+            let ribbon = LinearGradient::new(-1.09, 0., 1.09, 0.);
+            ribbon.add_color_stop_rgba(0., 0., 0.78, 1., 0.);
+            for (i, color) in [0x00b8a9, 0x29edb8, 0xffce46, 0xff7654, 0xe15dff, 0x4371ff]
+                .into_iter()
+                .enumerate()
+            {
+                let [r, g, b] = rgb(color);
+                ribbon.add_color_stop_rgba(0.10 + i as f64 * 0.16, r, g, b, 0.70);
+            }
+            ribbon.add_color_stop_rgba(1., 0.3, 0.4, 1., 0.);
+            let _ = cr.set_source(ribbon);
+            cr.set_line_width(0.011);
+            for i in 0..18 {
+                let row = f64::from(i) / 17.;
+                let dy = 0.21 * (t + row).sin();
+                cr.move_to(-1.11, -0.27 + row * 0.20);
+                cr.curve_to(
+                    -0.54,
+                    0.78 + dy,
+                    0.33,
+                    1.02 - dy - row * 0.50,
+                    1.11,
+                    -0.31 + row * 0.24,
+                );
+                let _ = cr.stroke();
+            }
+            lens(cr, 0.46, [0xffffff, 0xf5faff, 0xd3e0ff, 0xffffff], t);
+            cr.set_source_rgb(0.13, 0.29, 0.82);
+        }
+        Theme::Orbit => {
+            lens(cr, 0.69, [0xb7acff, 0x5942a1, 0x291e52, 0xcfa0ff], t);
+            let ink = LinearGradient::new(-0.35, -1., 0.27, 1.);
+            ink.add_color_stop_rgb(0., 0.54, 0.83, 1.);
+            ink.add_color_stop_rgb(0.29, 0.68, 0.61, 1.);
+            ink.add_color_stop_rgb(0.52, 1., 0.86, 0.99);
+            ink.add_color_stop_rgb(0.82, 1., 0.67, 0.58);
+            ink.add_color_stop_rgb(1., 1., 0.84, 0.69);
+            let _ = cr.set_source(&ink);
+            cr.set_line_width(0.009);
+            for n in 0..32 {
+                let u = f64::from(n) * TAU / 32.;
+                for k in 0..=96 {
+                    let a = f64::from(k) * TAU / 96.;
+                    let r = 0.88
+                        + (a * 3. + t + u).sin() * (0.092 + beat * 0.038)
+                        + 0.116 * (u - a * 2. + t * 2.).cos()
+                        + 0.052 * (a * 4. - t).cos();
+                    cr.line_to(
+                        r * a.cos() + 0.09 * (u + a + t).sin(),
+                        r * a.sin() + 0.08 * (u - a).cos(),
+                    );
+                }
+                cr.close_path();
+                let _ = cr.stroke();
+            }
+            for (a, r) in [(t, 0.044), (t + 2.7, 0.065), (t + 4.4, 0.025)] {
+                cr.arc(1.13 * a.cos(), 1.09 * a.sin(), r, 0., TAU);
+                let _ = cr.fill();
+            }
+            cr.set_source_rgb(1., 1., 1.);
+        }
+    }
+    cr.set_line_width(0.058);
+    for (n, base) in [0.025, 0.12, 0.20, 0.09, 0.033].into_iter().enumerate() {
+        let x = (n as f64 - 2.) * 0.10;
         let wave = 0.5 + 0.5 * (t * 6. + 2.3 * n as f64).sin();
-        let h = base + 0.13 * wave * beat + 0.11 * motion.level.get();
+        let h = base + 0.09 * wave * beat + 0.065 * motion.level.get();
         cr.move_to(x, -h);
         cr.line_to(x, h);
     }
     let _ = cr.stroke();
+}
+
+pub(super) fn rgb(hex: u32) -> [f64; 3] {
+    [16, 8, 0].map(|shift| f64::from((hex >> shift) & 255u32) / 255.)
+}
+
+fn lens(cr: &Canvas, radius: f64, colors: [u32; 4], t: f64) {
+    let _ = cr.save();
+    cr.scale(radius, radius);
+    let offset = 0.18 * t.sin();
+    let glass = RadialGradient::new(-0.36 + offset, -0.65, 0., 0., 0., 1.);
+    for (pos, c) in [0., 0.47, 0.86, 1.].into_iter().zip(colors) {
+        let [r, g, b] = rgb(c);
+        glass.add_color_stop_rgba(pos, r, g, b, 0.95);
+    }
+    let _ = cr.set_source(glass);
+    cr.arc(0., 0., 1., 0., TAU);
+    let _ = cr.fill_preserve();
+    let rim = LinearGradient::new(-0.66 + offset, -0.8, 0.66, 0.84);
+    for (p, a) in [
+        (0., 1.),
+        (0.24, 0.16),
+        (0.52, 0.48),
+        (0.75, 0.08),
+        (1., 0.97),
+    ] {
+        rim.add_color_stop_rgba(p, 1., 1., 1., a);
+    }
+    let _ = cr.set_source(rim);
+    cr.set_line_width(0.024);
+    let _ = cr.stroke();
+    cr.rotate(offset - 0.36);
+    cr.scale(0.76, 0.26);
+    cr.arc(0., -2.37, 1., 0., TAU);
+    let shine = LinearGradient::new(0., -3.4, 0., -1.6);
+    shine.add_color_stop_rgba(0., 1., 1., 1., 0.5);
+    shine.add_color_stop_rgba(1., 1., 1., 1., 0.);
+    let _ = cr.set_source(shine);
+    let _ = cr.fill();
+    let _ = cr.restore();
 }
 
 #[derive(Default)]
@@ -160,11 +276,13 @@ impl Meter {
             #[strong]
             wave,
             move |area, cr, w, h| {
-                let gradient = gtk::cairo::LinearGradient::new(0., 0., w as f64, 0.);
-                gradient.add_color_stop_rgb(0., 1., 0.52, 0.32);
-                gradient.add_color_stop_rgb(0.47, 1., 0.74, 0.70);
-                gradient.add_color_stop_rgb(1., 0.69, 0.63, 1.);
-                let _ = cr.set_source(gradient);
+                let color = area.color();
+                cr.set_source_rgba(
+                    color.red().into(),
+                    color.green().into(),
+                    color.blue().into(),
+                    color.alpha().into(),
+                );
                 let t = if area.settings().is_gtk_enable_animations() {
                     glib::monotonic_time() as f64 * 0.000009
                 } else {

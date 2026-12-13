@@ -1,41 +1,48 @@
 <div align="center">
-  <img src="assets/icon.svg" width="76" alt="">
+  <img src="assets/icon.svg" width="64" alt="">
   <h1>轻言 · QingType</h1>
-  <p>Ubuntu 上的中文输入法。小鹤双拼、全拼和英文可以混着打，也能离线听写。</p>
+  <p>给 Ubuntu 的中文输入法。全拼、小鹤双拼，遇到英文接着打。装好离线听写，按住 F8 就能说。</p>
+  <p><a href="https://github.com/aifllow/QingType/releases/latest"><strong>下载 Ubuntu 版</strong></a>　·　<a href="#安装">怎么装</a>　·　<a href="docs/media/qingtype.mp4">看 48 秒短片</a>　·　<a href="docs/guide.md">使用指南</a>　·　<a href="README.en.md">English</a></p>
+  <a href="docs/media/qingtype.mp4"><img src="docs/media/show.webp" width="900" alt="轻言短片。中英混打、按住 F8 离线听写、用四个字母调出常用回复"></a>
 </div>
 
-**说来有点好笑，我动手做了个输入法，起因倒是懒。**
+**写「我用 Rust 写代码」，你会切几次输入法？**
 
-我用惯了小鹤双拼。好用的输入法很多，可每次换一个，总得重新挑方案、调设置、找词库，还要把常用的术语一个个添回来。
+试试一口气敲完 `woysRustxpddma`，再按空格。用全拼就敲 `woyongRustxiedaima`。大写的 R 留着，Rust 两边的空格也有了。
 
-于是我想，能不能把这些琐事交给输入法？能预先设好的就先设好，常用的词、惯用的说法，平时打字、说话时慢慢记住。打开电脑，我只管写。
+我做轻言的起因，说来有点好笑，就是懒。我用惯了小鹤双拼，换台电脑，又得选方案、找词库、把常用的术语添一遍。后来想，要是这些事能少做几遍，我就可以把心思放在要写的话上了。
 
-就这样，有了轻言。
+自己用了好一阵，觉得顺手，索性打个包，分享给大家。谢谢开源社区的前辈们铺好的路。如果你也在找一款简单的输入法，轻言恰好能帮上忙，甚幸。
 
-自己用了一段时间，觉得挺顺手，索性打个包，开源分享给大家。轻言是我凭兴趣维护的个人项目。很庆幸生在这个时代，有 AI 帮我把许多想法做出来，也有开源社区的前辈们铺好的路。
+## 打到最后，才发现中间多敲了一个 f
 
-> 我希望，轻言越用越懂你，而你需要花在它身上的心思越来越少。
+<img src="docs/media/typo.webp" width="780" alt="输入 nengbadizhizaiffayibianma，候选里找到“能把地址再发一遍吗”">
 
-目前轻言支持全拼，双拼只做了我最熟悉的小鹤方案。如果你也在找一款简单顺手的输入法，轻言恰好能帮上忙，甚幸。
+先看一眼候选。上面这句多敲了一个 `f`。打开拼写建议，回放时正确的整句排在第一位。再导入[语境选词](docs/guide.md#安装可选组件)，它排到了第五位。选中它，轻言也不会把这个错拼记成习惯。
 
-<div align="center">
-  <p><a href="https://github.com/aifllow/QingType/releases/latest"><strong>下载 .deb</strong></a>　·　<a href="docs/guide.md">使用指南</a>　·　<a href="docs/media/typing.mp4">看 14 秒演示</a>　·　<a href="README.en.md">English</a></p>
-  <a href="docs/media/typing.mp4"><img src="docs/settings.png" width="720" alt="轻言试打页。可以直接打字、按 F8 听写，或照着左下角的提示练习双拼。"></a>
-</div>
+[200 句全拼错键回放](docs/verification.md)里，两版都开了拼写建议和语境选词。1.9 有 35 句能在前五找到原句，1.10 有 76 句。遇到没猜中的，仍能退回去只改那个音节。
 
-写「**我用 Rust 写代码**」时，你会切几次输入法？
+## 今天想用哪一款？
 
-用小鹤双拼，敲 `woysRustxpddma`。用全拼，敲 `woyongRustxiedaima`。最后按一次空格就好，连 Rust 两边的空格也替你留好了。
+<p>
+  <a href="docs/media/prism.webp"><img src="docs/media/prism.webp" width="32%" alt="流光，浅色虹彩"></a>
+  <a href="docs/media/pulse.webp"><img src="docs/media/pulse.webp" width="32%" alt="声场，暖橙声波"></a>
+  <a href="docs/media/orbit.webp"><img src="docs/media/orbit.webp" width="32%" alt="日常，紫色轨迹"></a>
+</p>
+
+左起是 **流光、声场、日常**。打开[偏好 → 外观](docs/guide.md#切换外观)，边打边试。明暗还可以单独调，悬浮条也跟着换。
 
 ## 安装
 
+<img src="docs/media/start.webp" width="780" alt="下载 .deb，用 APT 补齐依赖，打开轻言并启用。只打字不用下载模型">
+
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.9.0](https://github.com/aifllow/QingType/releases/download/v1.9.0/qingtype_1.9.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.9.0/qingtype_1.9.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.10.0](https://github.com/aifllow/QingType/releases/download/v1.10.0/qingtype_1.10.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.10.0/qingtype_1.10.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.9.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.9.0_amd64.deb
+   sha256sum -c qingtype_1.10.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.10.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
@@ -52,47 +59,47 @@
 
 把光标放进输入框，按住 F8 说话，松手看预览。按空格送进输入框，按 Esc 放弃。装了「文字整理」后，可以按 Tab 对照原话。
 
-<p align="center">
-  <a href="docs/media/hud.mp4"><img src="docs/media/strip.gif" width="550" alt="悬浮条演示，显示选词、录音和确认状态"></a><br>
-  <a href="docs/media/hud.mp4">播放悬浮条演示</a>　·　<a href="docs/media/hud.png">查看录音状态</a>
-</p>
+说到「推送到 GitHub 的仓库」，你可以在预览里核对专名和大小写。轻言会对照几次识别的结果，再看前后说了什么。自己添的项目名优先。
 
-<details>
-  <summary>看看组件、浅色界面、词库、联测和偏好</summary>
-
-  <p>每个组件都能单独查看大小和许可。已有的组件会标出来。</p>
-  <img src="docs/media/welcome.png" width="720" alt="组件选择和启用入口">
-  <p>试打也能练双拼。切换拼法，练习提示跟着换。</p>
-  <img src="docs/media/settings.png" width="720" alt="浅色试打页">
-  <p>给常用回复设个简码。人名和项目名放到共享专名里，听写纠错也用得上。</p>
-  <img src="docs/media/phrases.png" width="720" alt="个人短语和共享专名">
-  <p>想知道哪几个字容易听错，可以用「联测」跟读一句。</p>
-  <img src="docs/media/lab.png" width="720" alt="跟读、纠错和本机样本">
-  <img src="docs/media/preferences.png" width="720" alt="键盘偏好">
-  <p>窗口截图取自 1.3。两段无声视频录于 1.1，听写用的是示例音频。</p>
-</details>
+[看悬浮条演示](docs/media/hud.mp4)　·　[听写和确认](docs/guide.md#听写和确认)
 
 ## 一口气说完
 
 试着说「第一步，检查文件。第二步，不要删除备份。」智能整理会把两步分行。说到「怎么换行」，这四个字仍留在原句里。按 `Tab` 就能对照原稿。
 
-## 一个词，什么时候该改
+## 你在背的「古诗」，孩子在听的「故事」
 
-说「推送到 ktHub 的仓库」，轻言会试着把它写成 GitHub。说「仓库名为 ktHub」，它会保留你给仓库起的名字。自己添的专名优先。
+<img src="docs/media/learn.webp" width="780" alt="同一个 gushi，在我在背和我在听之后可以有不同的选词习惯">
 
-同一个词在相似的场景里改过几次，轻言会逐渐记住你的写法。想看看它记住了什么，打开「偏好 → 学习」就能逐条查看和删除。
+在「我在背」后把「故事」改成「古诗」，并不意味着以后每次打 `gushi` 都该出「古诗」。开启共享学习后，如果应用能把修改传回来，轻言会从重复的纠正里记住这个区别。换个语境，原来的偏好仍然在。
+
+[查看或忘记一条习惯](docs/learning.md)　·　[给常用回复设个简码](docs/guide.md#短语和专名)
+
+## 打到一半，前面的字不用从头算
+
+<img src="docs/media/speed.webp" width="780" alt="Rust 输入引擎单机测试，按键到生成候选 P95 为 3.66 毫秒">
+
+轻言用 Rust 管理按键和候选。继续往后打，整句解码会沿用前面已经算好的音节。听写在独立进程里跑。更新词库时，可以继续用旧词库打字，等新的准备好再换。
+
+同一台电脑，每轮回放 4,745 键，开启语境选词。三轮按键 P95 的中位数为 **3.66 毫秒**，计到生成候选。输入引擎峰值 **116.5 MiB**，不含桌面绘制和独立听写进程。
+
+[架构与源码](docs/architecture.md)　·　[性能和准确率](docs/verification.md)　·　[自己构建 .deb](docs/build.md)
+
+<details>
+  <summary>轻言实验室 · 能不能让正确的整句排到第一位？</summary>
+
+  <p><img src="docs/media/research.webp" width="780" alt="小型 Transformer 在离线开发集上从 3716 组首选正确提高到 4237 组"></p>
+
+我们训练了一个小型 Transformer，结合音节、前后字和位置，重新比较一整组候选。6,022 组里，它救回了 673 句，也改错了原本正确的 152 句。这仍是离线实验，安装包没有启用它。正确的句子如果压根没进候选，还得从解码入手。
+
+[看训练过程和失败样本的统计](docs/training.md)　·　[听写怎样比较多次识别结果](docs/corpus.md)
+</details>
 
 ## 写过的话留在哪里
 
 组词、听写和文字整理都在本机完成。普通听写不保存录音文件，确认联测会留样。选词记录可能包含短词，可以随时[关闭学习或清除记录](docs/guide.md#管理本机记录)。默认每天向 GitHub 检查新版并更新公共词库和启用的行业包，不发送输入内容。点左上角的版本号可以关闭。安装包不带听写和文字整理模型。下载可选组件会连接上游站点，详见[来源与许可](THIRD_PARTY.md)。
 
 [选词和改拼音](docs/guide.md#选词和改拼音) · [短语和专名](docs/guide.md#短语和专名) · [安装可选组件](docs/guide.md#安装可选组件) · [常见问题](docs/guide.md#常见问题)
-
-## 从按键到上屏
-
-轻言用 Rust 编写。键盘保留原始按键，整句已经有了候选，仍能退回去改一个音节。语音识别在独立进程里运行。切换输入框会取消旧任务，避免把刚才的话写错地方。
-
-[架构图与源码导读](docs/architecture.md) · [构建 .deb](docs/build.md) · [按键延迟与选词实测](docs/verification.md) · [整句排序实验](docs/training.md)
 
 ## 一起改进轻言
 
