@@ -1,0 +1,2 @@
+.floating{max-width:825px;margin:36px auto 0;text-align:center}.floating img{display:block;width:100%;border:0;border-radius:20px;box-shadow:0 6px 24px #37305910}.floating span{display:block;color:var(--dim,#585569);font-size:14px;line-height:1.75;margin:10px 0}.floating span a{display:inline-block;color:var(--accent,#5c46b1);font-weight:600}.chapters{margin-bottom:28px}main .floating{margin-bottom:70px}footer{margin-top:27px}
+@media(max-width:720px){.floating img{border-radius:11px}.floating span{font-size:13px}.floating{margin-top:23px}main .floating{margin-bottom:42px}}
