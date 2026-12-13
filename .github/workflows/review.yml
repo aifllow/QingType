@@ -1,7 +1,7 @@
 name: 词库审核中心
 on:
   workflow_run:
-    workflows: [Ubuntu, SenseVoice, 行业词库, 公共词库上游]
+    workflows: [Ubuntu, SenseVoice, 行业词库, 公共词库上游, 流行词候选]
     types: [completed]
     branches: [main]
   workflow_dispatch:

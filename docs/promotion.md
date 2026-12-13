@@ -2,7 +2,7 @@
 
 **[打开待审报告 →](https://github.com/aifllow/QingType/issues?q=is%3Aissue+is%3Aopen+assignee%3Aaifllow+%22%5B%E8%AF%8D%E5%BA%93%5D%22+in%3Atitle)**　[已处理](https://github.com/aifllow/QingType/issues?q=is%3Aissue+is%3Aclosed+assignee%3Aaifllow+%22%5B%E8%AF%8D%E5%BA%93%5D%22+in%3Atitle)　[当前状态](https://github.com/aifllow/QingType/actions/workflows/review.yml)　[运行记录](https://github.com/aifllow/QingType/actions/workflows/promote.yml)
 
-每月 1 日检查[公共词库](https://github.com/aifllow/QingType/actions/workflows/sources.yml)和[行业词库](https://github.com/aifllow/QingType/actions/workflows/industry.yml)。有候选时，GitHub 会把中文报告指派给维护者。没有变化就不发待审通知。若希望收到邮件，请在 [GitHub 通知设置](https://github.com/settings/notifications)中为参与的讨论开启邮件。
+每周二检查[新词](trends.md)，每月 1 日检查[公共词库](https://github.com/aifllow/QingType/actions/workflows/sources.yml)和[行业词库](https://github.com/aifllow/QingType/actions/workflows/industry.yml)。有候选时，GitHub 会把中文报告指派给维护者。没有变化就不发待审通知。若希望收到邮件，请在 [GitHub 通知设置](https://github.com/settings/notifications)中为参与的讨论开启邮件。
 
 ## 看哪几项
 

@@ -82,10 +82,14 @@ fn main() -> Result {
         };
     };
     assert_eq!(config::data(), Path::new(&root).join("qingyan"));
+    if let [flag, dir] = args.as_slice()
+        && flag == "--packs"
+    {
+        return packs(Path::new(dir));
+    }
     quality::load_lexicon()?;
     match args.as_slice() {
         [flag] if flag == "--learn" => learning(),
-        [flag, dir] if flag == "--packs" => packs(Path::new(dir)),
         [] => {
             keyboard()?;
             quality::score(None, "sense")
@@ -249,14 +253,20 @@ fn keyboard() -> Result {
     let limits = if c.semantic_ready() {
         (80, 83)
     } else {
-        (69, 79)
+        (75, 80)
     };
     sentences(&mut c, "日常与办公", include_str!("phrases.tsv"), limits);
     sentences(
         &mut c,
         "独立短句",
         include_str!("quality/short.tsv"),
-        (22, 24),
+        (30, 38),
+    );
+    sentences(
+        &mut c,
+        "整句回归",
+        include_str!("quality/general.tsv"),
+        (76, 99),
     );
     let lexicon = text::lexicon::current();
     let phrases = lexicon.phrases();
@@ -318,32 +328,46 @@ fn packs(dir: &Path) -> Result {
     }
     let list: Vec<Item> = serde_json::from_slice(&fs::read(dir.join("catalog.json"))?)?;
     assert!(!list.is_empty());
-    let mut sets = vec![(
-        "公共词库".to_owned(),
-        text::lexicon::current().supplement.clone(),
-    )];
-    for item in list {
-        industry::install(dir, &item.id)?;
-        let file = dir.join(&item.id).join(format!("{}.json", item.version));
-        let mut pack: serde_json::Value = serde_json::from_slice(&fs::read(file)?)?;
-        let entries: Supplement = serde_json::from_value(pack["supplement"].take())?;
-        sets.push((item.id, entries));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lexicon/v2");
+    let (version, bytes) = qingyan::install::lexicon::local(&root)?;
+    let (trends, public): (Supplement, Supplement) = text::lexicon::parse(&bytes, version)?
+        .supplement
+        .into_iter()
+        .partition(|(_, (_, weight))| *weight < 32);
+    let composer = || {
+        Composer::new(Settings {
+            learn: false,
+            semantic: false,
+            ..Default::default()
+        })
+    };
+    let mut baseline = BTreeMap::new();
+    let mut previous = 0;
+    if !trends.is_empty() {
+        let mut control: serde_json::Value = serde_json::from_slice(&bytes)?;
+        control["supplement"] = serde_json::to_value(&public)?;
+        let copy = config::data().join("lexicon-v2.json");
+        serde_json::to_writer(fs::File::create_new(&copy)?, &control)?;
+        assert_eq!(text::lexicon::current().version, version);
+        let mut c = composer()?;
+        for (keys, (target, _)) in &trends {
+            previous += usize::from(rank(&mut c, keys, target).is_some());
+            baseline.insert(keys.clone(), c.choices[0].text.clone());
+        }
+        fs::remove_file(copy)?;
     }
-    let mut c = Composer::new(Settings {
-        learn: false,
-        semantic: false,
-        ..Default::default()
-    })?;
+    quality::load_lexicon()?;
+    let mut c = composer()?;
     let mut elapsed = Vec::new();
     let mut total = 0;
-    for (id, entries) in sets {
+    let mut test = |id: &str, entries: Supplement| {
         let n = entries.len();
         total += n;
         let mut entries: Vec<_> = entries.into_iter().collect();
         entries.sort_unstable();
         let mut first = 0;
         let mut five = 0;
-        let samples = n.min(64);
+        let samples = if id == "trends" { n } else { n.min(64) };
         for i in 0..samples {
             let (keys, (target, _)) = &entries[(2 * i + 1) * n / (2 * samples)];
             c.clear();
@@ -355,11 +379,30 @@ fn packs(dir: &Path) -> Result {
                 elapsed.push(start.elapsed().as_nanos());
             }
             let index = c.choices.iter().take(PAGE).position(|x| x.text == *target);
+            if id == "trends" {
+                assert_eq!(c.choices[0].text, baseline[keys], "{keys} 改变了原首选");
+            }
             first += usize::from(index == Some(0));
             five += usize::from(index.is_some());
         }
         println!("{id}　{n} 条　首选 {first}/{samples}　前五 {five}/{samples}");
+        if id == "trends" {
+            println!("新词前五 {previous}/{samples} → {five}/{samples}　首选变化 0");
+            assert_eq!(five, samples, "有新词未进入前五");
+        }
         assert!(n > 0 && five * 100 >= samples * 95, "{id} 前五命中率过低");
+    };
+    if !trends.is_empty() {
+        test("trends", trends);
+    }
+    for item in &list {
+        industry::install(dir, &item.id)?;
+    }
+    test("公共词库", public);
+    for item in list {
+        let file = dir.join(&item.id).join(format!("{}.json", item.version));
+        let mut pack: serde_json::Value = serde_json::from_slice(&fs::read(file)?)?;
+        test(&item.id, serde_json::from_value(pack["supplement"].take())?);
     }
     elapsed.sort_unstable();
     let p95 = percentile(&elapsed, 95);

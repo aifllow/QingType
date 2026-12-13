@@ -222,6 +222,29 @@ fn corrections_follow_context_and_can_be_forgotten() {
 }
 
 #[test]
+fn alternate_split_is_learned_by_its_keys() {
+    let (dir, mut c) = sandbox(false);
+    let raw = "woxianganyige";
+    type_keys(&mut c, raw);
+    let selected = if c.learn_hint.starts_with("wo xiang") {
+        "我先干一个"
+    } else {
+        "我想按一个"
+    };
+    let mut item = Choice::new(selected.into(), Mode::Full);
+    item.alternate_split = true;
+    c.choices.insert(1, item);
+    assert_eq!(c.select(1).as_deref(), Some(selected));
+    c.memory = Memory::new(dir.path());
+    c.break_context();
+    type_keys(&mut c, raw);
+    assert!(c.personalized);
+    assert_eq!(c.choices[0].text, selected);
+    assert!(c.forget());
+    assert!(!c.personalized);
+}
+
+#[test]
 fn partial_and_private_choices_are_not_saved() {
     let (dir, mut c) = sandbox(false);
     type_keys(&mut c, "lishishijian");

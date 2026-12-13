@@ -1,6 +1,6 @@
 [package]
 name = "qingyan"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2024"
 rust-version = "1.93"
 publish = false
@@ -30,6 +30,9 @@ similar = "2"
 tempfile = "3"
 unicode-width = "0.2"
 x11rb = {version = "0.13", features = ["shape"]}
+
+[build-dependencies]
+cc = "1"
 
 [profile.dev]
 debug = 0

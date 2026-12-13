@@ -507,7 +507,7 @@ impl Session {
                 notice.push_str(reason);
             }
             if improved != text {
-                text = text::smart(&improved, &self.prefs, &self.before, &self.after);
+                text = text::finish(improved, &self.prefs, &self.before, &self.after);
             }
         }
         if let Ok(mut sample) = self.control.sample.lock() {

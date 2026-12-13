@@ -1228,10 +1228,11 @@ dependencies = [
 
 [[package]]
 name = "qingyan"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "blake2",
  "bzip2 0.6.1",
+ "cc",
  "fancy-regex",
  "gdk4-x11",
  "gio",

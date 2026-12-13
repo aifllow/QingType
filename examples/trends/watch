@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export GIT_TERMINAL_PROMPT=0
+out=${1:?请指定新建的候选目录}
+mkdir "$out"
+cache=$(mktemp -d)
+trap 'rm -rf "$cache"' EXIT
+
+probe() {
+    local kind=$1 repo=$2
+    local rev
+    rev=$(timeout 90 git ls-remote --exit-code "https://github.com/$repo.git" HEAD | cut -f1)
+    [[ $rev =~ ^[0-9a-f]{40}$ ]]
+    urls[$kind]="https://raw.githubusercontent.com/$repo/$rev"
+    printf -- '- [%s](https://github.com/%s/tree/%s) · `%.10s`\n' "$repo" "$repo" "$rev" "$rev"
+}
+
+fetch() {
+    (ulimit -f 98304
+     wget --no-config --no-netrc --no-hsts --https-only --max-redirect=0 \
+          --tries=3 --timeout=60 -qO "$2" "$1")
+}
+
+declare -A urls
+echo '## 新词来源'
+probe wanxiang amzxyz/rime-wanxiang-data
+probe terms re-skylar/chinese-meme-dict
+pinyin="${urls[wanxiang]}/dicts/jichu.dict.yaml"
+terms="${urls[terms]}/data/memes.json"
+examples/trends/verify-licenses "$pinyin" "$terms"
+refresh() {
+    local source=$1 key=$2 url=$3 hash
+    fetch "$url" "$cache/data"
+    hash=$(sha256sum "$cache/data" | cut -d' ' -f1)
+    jq --arg key "$key" --arg url "$url" --arg hash "$hash" '
+      if .[$key].url == $url and .[$key].sha256 != $hash then error("固定来源校验失败")
+      elif .[$key].sha256 != $hash then .[$key] += {url:$url,sha256:$hash}
+      else . end' "$source"
+}
+refresh examples/words/sources.json pinyin.dict.yaml "$pinyin" > "$cache/sources.json"
+refresh examples/trends/lock.json terms "$terms" |
+    jq --argjson year "$(date -u +%Y)" '.year=$year' > "$cache/lock.json"
+if cmp -s "$cache/lock.json" examples/trends/lock.json && cmp -s "$cache/sources.json" examples/words/sources.json; then
+    echo '来源和年份均无变化。'
+else
+    cp "$cache"/{lock,sources}.json "$out"
+fi

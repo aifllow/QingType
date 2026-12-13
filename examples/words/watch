@@ -43,7 +43,10 @@ while read -r repo rev path key expected; do
             printf '\n### [%s](https://github.com/%s/compare/%s...%s) · `%.10s` → `%.10s`\n' \
                 "$repo" "$repo" "$rev" "$head" "$rev" "$head"
             licenses=(LICENSE)
-            if [[ $repo == amzxyz/rime-wanxiang-data ]]; then licenses+=(LICENSE-SCOPE.md); fi
+            if [[ $repo == amzxyz/rime-wanxiang-data ]]; then
+                licenses+=(LICENSE-SCOPE.md)
+                if jq -e '.year > 0' examples/trends/lock.json >/dev/null; then licenses+=(NOTICE.md); fi
+            fi
             for name in "${licenses[@]}"; do
                 old=$(fetch "$rev" "$name" | sha256sum)
                 new=$(fetch "$head" "$name" | sha256sum)

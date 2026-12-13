@@ -3,6 +3,7 @@ mod learning;
 mod mixed;
 mod pinyin;
 mod semantic;
+mod sentence;
 mod spelling;
 
 pub use crate::text::terms::TECH;
@@ -92,6 +93,7 @@ pub struct Choice {
     pub(crate) shared: bool,
     mode: Mode,
     span: Span,
+    alternate_split: bool,
 }
 
 impl Choice {
@@ -157,6 +159,7 @@ pub struct Composer {
     memory: Memory,
     spelling: Option<Spelling>,
     model: Option<Model>,
+    sentences: Option<sentence::Sentences>,
 }
 
 impl Composer {
@@ -165,10 +168,10 @@ impl Composer {
     }
 
     fn open(prefs: Settings, data: &Path) -> Result<Self, String> {
-        let model = prefs
-            .semantic
-            .then(|| Model::load(&data.join("runtime/context")))
-            .flatten();
+        let context = data.join("runtime/context");
+        let model = (prefs.semantic && context.is_dir())
+            .then(|| std::thread::spawn(move || Model::load(&context)));
+        let sentences = sentence::Sentences::new();
         text::lexicon::current();
         crate::install::industry::warmup();
         let mut decoder = Decoder::new()?;
@@ -182,7 +185,8 @@ impl Composer {
             decoder,
             memory: Memory::new(data),
             spelling,
-            model,
+            model: model.and_then(|t| t.join().ok().flatten()),
+            sentences,
             transient: false,
             prose: true,
             keys: String::new(),
@@ -496,14 +500,24 @@ impl Composer {
                 items.push(Choice::new(phrase.into(), active));
             }
             let mut collect = |key: &str| {
-                extra.extend(crate::install::industry::lookup(key));
-                extra.extend(lexicon.supplement.get(key).cloned());
+                extra.extend(
+                    crate::install::industry::lookup(key)
+                        .into_iter()
+                        .map(|(s, w)| (s, w, false)),
+                );
+                extra.extend(
+                    lexicon
+                        .supplement
+                        .get(key)
+                        .cloned()
+                        .map(|(s, w)| (s, w, w < 32)),
+                );
             };
             collect(&raw);
             if !code.is_empty() && code != raw {
                 collect(&code)
             }
-            extra.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
+            extra.sort_by_key(|(_, weight, _)| std::cmp::Reverse(*weight));
         }
         let preserve = items.len();
         if mixed && let Some(s) = self.suggest_mixed(&raw, &lower, best) {
@@ -542,7 +556,14 @@ impl Composer {
                         items.push(Choice::new(manual, active));
                     }
                 }
+                let agreed = items.is_empty()
+                    && !self.literal_context
+                    && self
+                        .sentences
+                        .as_mut()
+                        .is_some_and(|s| s.combine(&raw, &mut best));
                 if items.is_empty()
+                    && (!agreed || !prefix.is_empty())
                     && self.prefs.semantic
                     && let Some(model) = &self.model
                 {
@@ -607,9 +628,9 @@ impl Composer {
             items.insert(pos.min(items.len()), Choice::new(word.into(), active));
         }
         let mut pos = preserve + usize::from(adapted);
-        for (word, weight) in extra {
+        for (word, weight, trend) in extra {
             let len = word.chars().count();
-            let strong = len >= 4 || len == 3 && weight >= 80;
+            let strong = len >= 4 && !trend || len == 3 && weight >= 80;
             if !strong {
                 pos = pos.max(1)
             }

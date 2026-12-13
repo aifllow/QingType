@@ -43,6 +43,58 @@ fn tokens<'a>(s: &'a str, reserved: &[&str]) -> Vec<Match<'a>> {
         .collect()
 }
 
+fn fragments<'a>(
+    dict: &'a lexicon::Lexicon,
+    text: &str,
+    token: Match<'_>,
+    other: &str,
+    reserved: &[&str],
+) -> Option<&'a str> {
+    let raw = token.as_str();
+    if !(3..=5).contains(&raw.len())
+        || !raw.bytes().any(|b| b.is_ascii_uppercase())
+        || !raw.bytes().any(|b| b.is_ascii_lowercase())
+        || !text.chars().any(|c| matches!(c, '㐀'..='鿿'))
+    {
+        return None;
+    }
+    let key = raw.to_ascii_lowercase();
+    let (l, r) = context(text, token.range());
+    if l.chars().count() != 2 || r.chars().count() != 2 {
+        return None;
+    }
+    let anchor = |s: &str, end| head(s[end..].trim_start().trim_start_matches('的'), 2).to_owned();
+    let suffix = anchor(text, token.end());
+    let mut matches = tokens(other, reserved).into_iter().filter(|v| {
+        let (left, _) = context(other, v.range());
+        left == l && anchor(other, v.end()) == suffix
+    });
+    let second = matches.next()?.as_str().to_ascii_lowercase();
+    if matches.next().is_some()
+        || second == key
+        || second.len() < 3
+        || dict.canonical(&second).is_some()
+        || terms::established(&second)
+        || terms::ENGLISH.acronyms.contains(&second)
+    {
+        return None;
+    }
+    let mut sounds = terms::sound(&key);
+    sounds.extend(terms::sound(&second));
+    let mut names = dict.vocabulary().filter(|s| {
+        if !terms::brand(s) || terms::custom(s, reserved) {
+            return false;
+        }
+        let name = s.to_ascii_lowercase();
+        [key.as_str(), second.as_str()]
+            .iter()
+            .all(|w| name.ends_with(&w[w.len() - 1..]) && expanded(w, &name))
+            && terms::sound(&name).iter().all(|b| sounds.contains(b))
+    });
+    let name = names.next()?;
+    names.next().is_none().then_some(name)
+}
+
 pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str]) {
     if !text.bytes().any(|c| c.is_ascii_alphabetic())
         || readings.iter().all(|s| s.is_empty())
@@ -59,7 +111,6 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str])
         let key = raw.to_ascii_lowercase();
         let caps = raw.bytes().all(|b| b.is_ascii_uppercase());
         if key.len() < 3
-            || !caps && raw[1..] != key[1..]
             || dict.canonical(&key).is_some()
             || dict.lookup(&key).is_some()
             || terms::established(&key)
@@ -81,6 +132,17 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str])
                     && aligned(here, context(readings[i], v.range()))
             })
         });
+        if !caps && raw[1..] != key[1..] {
+            if !confirmed
+                && let Some(name) = fragments(&dict, text, m, readings[0], reserved)
+                && !original
+                    .iter()
+                    .any(|w| w.as_str().eq_ignore_ascii_case(name))
+            {
+                edits.push((m.range(), name.to_owned()));
+            }
+            continue;
+        }
         let mut choices = BTreeMap::<String, (usize, bool)>::new();
         let mut offer = |word: String, track: usize, clear: bool| {
             let (source, accepted) = choices.entry(word).or_insert((track, false));
@@ -153,6 +215,23 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_different_fragments_must_support_one_name() {
+        let other = "输入法对Gtb的识别怎么样？";
+        let mut text = "输入法对GHb识别怎么样？".to_owned();
+        let original = text.clone();
+        restore(&mut text, [other, &original, &original], &[]);
+        assert_eq!(text, original);
+        restore(&mut text, [other, "", ""], &[]);
+        assert_eq!(text, "输入法对GitHub识别怎么样？");
+        for raw in ["GE", "ge", "GHB", "GitLab", "Ghb", "GitHub", "`GHb`"] {
+            let original = format!("输入法对{raw}识别怎么样？");
+            let mut text = original.clone();
+            restore(&mut text, [other, "", ""], &[]);
+            assert_eq!(text, original);
+        }
+    }
 
     #[test]
     fn independent_readings() {

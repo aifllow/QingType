@@ -88,7 +88,10 @@ pub fn smart(s: &str, p: &Settings, left: &str, right: &str) -> String {
     if literal_context(left, right) {
         return s.into();
     }
-    let value = replace(s, p, left, right, true);
+    finish(replace(s, p, left, right, true), p, left, right)
+}
+
+pub(crate) fn finish(value: String, p: &Settings, left: &str, right: &str) -> String {
     if p.spacing {
         let names: Vec<_> = p.glossary.values().map(|v| v.name.as_str()).collect();
         spacing::format_names(&value, left, right, &names)

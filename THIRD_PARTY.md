@@ -5,13 +5,14 @@
 ## 安装包
 
 - 系统提供 [libpinyin](https://github.com/libpinyin/libpinyin)（GPLv3+）、[IBus](https://github.com/ibus/ibus)、[OpenCC](https://github.com/BYVoid/OpenCC)、GTK 4、libadwaita、PipeWire 和系统词库。Ubuntu 的版权文件在 `/usr/share/doc/<包名>/copyright`。
+- [libime](https://github.com/fcitx/libime) 及简体字典、中文语言模型由 Ubuntu 的 `libimepinyin0`、`libimecore0`、`libime-data` 和 `libime-data-language-model` 提供（LGPL-2.1+）。系统安装依赖时一并取得，无需启用 Fcitx。
 - Rust 依赖的版本和校验值见 [Cargo.lock](Cargo.lock)。可用 `cargo vendor --locked vendor` 取得依赖源码。SQLite 源码随 libsqlite3-sys 提供。
 - 语音运行库取自 [sherpa-onnx 2.0.4](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4)。[构建配置](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4/cmake)列出各原生依赖。包括 [ONNX Runtime 1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2)、[Eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1) 和 [Kaldi Decoder](https://github.com/k2-fsa/kaldi-decoder/tree/v0.6.5)。
 - [原生库清单](packaging/native-notices)列出上游项目、修订版本和许可文件。构建时由 [packaging/notices](packaging/notices) 汇总至 `/usr/share/doc/qingtype/NOTICE.txt`。
 
 ## 词库与训练数据
 
-[公共词库](docs/sources.md)包含万象数据和 Kubernetes 中文文档提取的搭配（CC BY 4.0）、THUOCL 与 Linguist 数据（MIT）。[行业包](docs/industry.md)按需下载。署名、修订、许可和修改说明见各自的来源页及 [MIT 原文](docs/licenses/)。
+[公共词库](docs/sources.md)包含万象数据和 Kubernetes 中文文档提取的搭配（CC BY 4.0）、THUOCL 与 Linguist 数据（MIT）。[流行词候选](docs/trends.md)取自中文网络梗词库和万象基础词表（CC BY 4.0），只使用通过审核的词形与读音。[行业包](docs/industry.md)按需下载。署名、修订、许可和修改说明见各自的来源页及 [MIT 原文](docs/licenses/)。
 
 公共包的排序参数用 Holy Lovenia 等的 ASCEND 训练，按 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 单独提供。TaiMECS 和 AISHELL-1 只用于评测。[原始语料](docs/corpus.md)不随包分发。
 

@@ -27,6 +27,10 @@ fn spoken_terms() {
         ..Settings::default()
     };
     for (heard, expected) in [
+        ("我在用 github。", "我在用 GitHub。"),
+        ("用 git hub 发布。", "用 GitHub 发布。"),
+        ("github 识别得怎么样？", "GitHub 识别得怎么样？"),
+        ("今天看 youtube。", "今天看 YouTube。"),
         ("别提交到 ktHub。", "别提交到 GitHub。"),
         ("查看 ktHub 的仓库。", "查看 GitHub 的仓库。"),
         ("查看 gtLab 的分支。", "查看 GitLab 的分支。"),
@@ -50,6 +54,11 @@ fn spoken_terms() {
         assert_eq!(text::suggest(heard, &p, "", ""), None);
     }
     for keep in [
+        "我希望保留 ge 和 GE。",
+        "账号是 github。",
+        "打开 https://github.com 和 /tmp/github。",
+        "别把 git 识别成 github。",
+        "用户输入了 `github` 和「github」。",
         "仓库名为 ktHub 的项目",
         "推送到 ktHub.dev 或 https://ktHub.org",
         "提交到 ktHub_test，打开 /srv/ktHub 仓库",

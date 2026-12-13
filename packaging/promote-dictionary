@@ -39,7 +39,7 @@ passed() {
 passed check 单元和集成测试 核对模型清单与本地实测报告 公共词库来源与逐字重建 行业词库候选与性能 检查词库命中率、误改率、延迟与内存
 passed voice 回放合成样音
 passed industry 行业词库来源与逐字重建
-for file in LICENSE THIRD_PARTY.md docs/{sources,industry,corpus}.md docs/licenses/{THUOCL,Linguist}.txt; do
+for file in LICENSE THIRD_PARTY.md docs/{sources,industry,trends,corpus}.md docs/licenses/{THUOCL,Linguist}.txt; do
     [[ -s $file && ! -L $file ]] || reject "缺少来源或许可文件 $file"
 done
 

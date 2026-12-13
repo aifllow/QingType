@@ -11,7 +11,7 @@ models)
     space 7
     sudo apt-get update
     sudo apt-get install -y --no-install-recommends build-essential pkg-config \
-      libgtk-4-dev libadwaita-1-dev libibus-1.0-5 libpinyin15 libpinyin-data libopencc1.1 \
+      libgtk-4-dev libadwaita-1-dev libibus-1.0-5 libpinyin15 libpinyin-data libimepinyin-dev libimecore-dev libfcitx5utils-dev libboost-dev libopencc1.1 \
       libopencc-data wamerican ibus ibus-table pipewire-bin dbus-daemon desktop-file-utils espeak-ng ffmpeg wget ca-certificates tar bzip2 perl jq
     cargo run --release --locked -- install --models-only --no-llm --accept-terms
     ;;

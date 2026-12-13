@@ -388,7 +388,8 @@ impl Model {
     }
 
     pub fn promote(&self, prefix: &str, choices: &mut Vec<Choice>, n: usize) {
-        if !(2..=96).contains(&n)
+        if choices[0].alternate_split
+            || !(2..=96).contains(&n)
             || n + prefix.chars().count() < 4
             || choices[0].text.chars().count() != n
         {
@@ -399,6 +400,9 @@ impl Model {
         if (4..=9).contains(&n) {
             let alternatives = &choices[1..choices.len().min(6)];
             for (index, item) in alternatives.iter().enumerate() {
+                if item.alternate_split {
+                    continue;
+                }
                 let mut offer = |text: String| {
                     if !choices
                         .iter()
@@ -417,7 +421,8 @@ impl Model {
                     for (pos, (a, b)) in pairs.enumerate() {
                         if a != b
                             && alternatives[index + 1..].iter().any(|other| {
-                                other.mode == base.mode
+                                !other.alternate_split
+                                    && other.mode == base.mode
                                     && other.text.chars().count() == n
                                     && other.text.chars().nth(pos) == Some(b)
                             })
@@ -433,7 +438,10 @@ impl Model {
         let mut groups = Vec::<(Vec<usize>, Vec<Choice>)>::new();
         let guards = protected(&base.text);
         for item in variants.iter().chain(choices.iter().skip(1).take(4)) {
-            if item.text.chars().count() != n || protected(&item.text) != guards {
+            if item.alternate_split
+                || item.text.chars().count() != n
+                || protected(&item.text) != guards
+            {
                 continue;
             }
             let positions: Vec<_> = base

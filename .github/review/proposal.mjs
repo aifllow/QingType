@@ -9,11 +9,16 @@ export const api = path => JSON.parse(call('gh', 'api', `repos/${repo}/${path}`)
 export const read = file => JSON.parse(readFileSync(file))
 export const stable = () => call('git','rev-parse','origin/lexicon-stable')
 export const latest = branch => api('git/ref/heads/' + branch).object.sha
+const workflows = new Map([
+  ['.github/workflows/sources.yml', 'public'],
+  ['.github/workflows/trends.yml', 'public'],
+  ['.github/workflows/industry.yml', 'industry']
+])
+export const upstream = path => workflows.get(path)
 
 export function requireRun(run, sha, kind) {
-  const name = kind === 'public' ? 'sources' : 'industry'
   if (run.head_repository?.full_name !== repo || run.head_branch !== 'main' || run.head_sha !== sha ||
-      run.path !== `.github/workflows/${name}.yml` || run.conclusion !== 'success' ||
+      !kind || upstream(run.path) !== kind || run.conclusion !== 'success' ||
       !['schedule', 'workflow_dispatch'].includes(run.event)) throw Error('来源任务不匹配')
 }
 
@@ -49,6 +54,12 @@ export function install(kind, from, reports = false) {
   const previous = read(lock)
   const next = take('sources.json', lock)
   validateLock(previous, next, kind)
+  if (!industry && existsSync(from + '/lock.json')) {
+    const file = 'examples/trends/lock.json'
+    const old = read(file)
+    const incoming = take('lock.json', file)
+    validateTrends(old, incoming)
+  }
   const manifest = industry ? 'catalog.json' : 'latest.json'
   const old = read(folder + manifest)
   const latest = take(manifest, folder + manifest)
@@ -68,6 +79,15 @@ export function install(kind, from, reports = false) {
     take('voice.json', 'examples/quality/voice.json')
   }
   return paths
+}
+
+export function validateTrends(old, next) {
+  const year = new Date().getUTCFullYear()
+  if (Object.keys(next).length !== 2 || Object.keys(next.terms).length !== 4 ||
+      !Number.isInteger(next.year) || next.year < Math.max(old.year, year - 1) || next.year > year ||
+      !/^https:\/\/raw\.githubusercontent\.com\/re-skylar\/chinese-meme-dict\/[0-9a-f]{40}\/data\/memes\.json$/.test(next.terms.url))
+    throw Error('新词来源或年份无效')
+  validateLock({terms:old.terms}, {terms:next.terms}, 'public')
 }
 
 export function validateLock(old, next, kind) {

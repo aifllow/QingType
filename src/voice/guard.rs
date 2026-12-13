@@ -160,11 +160,24 @@ fn accepted(source: &str, output: &str, history: &str) -> bool {
 
 pub(super) fn validate(source: &str, proposed: &str, history: &str) -> String {
     let mut original = TERMS.find_iter(source);
+    let aligned = std::cell::OnceCell::new();
+    let same_frame = || {
+        *aligned.get_or_init(|| {
+            let frame = |s: &str| {
+                TERMS
+                    .replace_all(s, "\u{fffc}")
+                    .chars()
+                    .filter(|c| !c.is_whitespace() && !"，。；、！？".contains(*c))
+                    .collect::<String>()
+            };
+            frame(source) == frame(proposed)
+        })
+    };
     let adjusted = TERMS.replace_all(proposed, |cap: &regex::Captures| {
         original
             .next()
             .map(|m| m.as_str())
-            .filter(|s| s.eq_ignore_ascii_case(&cap[0]))
+            .filter(|s| s.eq_ignore_ascii_case(&cap[0]) || same_frame())
             .unwrap_or(&cap[0])
             .to_owned()
     });
@@ -191,6 +204,22 @@ pub(super) fn validate(source: &str, proposed: &str, history: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserve_names_while_recovering_safe_punctuation() {
+        let s = "先看。GitHub 的更新。再用 GitLab。";
+        assert_eq!(
+            validate(s, "先看 GitLab 的更新，再用 github。", ""),
+            "先看 GitHub 的更新，再用 GitLab。"
+        );
+        for proposal in [
+            "先看新版 GitLab 的更新，再用 GitLab。",
+            "先看 GitHub 的更新。",
+            "不要看 github 的更新，再用 GitLab。",
+        ] {
+            assert_eq!(validate(s, proposal, ""), s);
+        }
+    }
 
     #[test]
     fn punctuation_can_rejoin_words_seen_in_context() {

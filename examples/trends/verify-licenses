@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 只接受这两份词表的固定提交。授权文件必须与各自的词表来自同一提交。
+wanxiang=${1:?缺少万象基础词地址}
+terms=${2:?缺少新词地址}
+[[ $wanxiang =~ ^https://raw\.githubusercontent\.com/amzxyz/rime-wanxiang-data/[0-9a-f]{40}/dicts/jichu\.dict\.yaml$ &&
+   $terms =~ ^https://raw\.githubusercontent\.com/re-skylar/chinese-meme-dict/[0-9a-f]{40}/data/memes\.json$ ]] ||
+    { echo '新词来源必须固定到已知仓库的提交' >&2; exit 1; }
+
+cache=$(mktemp -d)
+trap 'rm -rf "$cache"' EXIT
+files=()
+probe() {
+    local kind=$1 root=$2 file
+    shift 2
+    mkdir "$cache/$kind"
+    for file in "$@"; do
+        files+=("$kind/$file")
+        (ulimit -f 1024
+         wget --no-config --no-netrc --no-hsts --https-only --max-redirect=0 \
+              --tries=3 --timeout=60 -qO "$cache/$kind/$file" "$root/$file") ||
+            { echo "授权文件下载失败 · $kind/$file" >&2; exit 1; }
+    done
+}
+probe wanxiang "${wanxiang%/dicts/jichu.dict.yaml}" LICENSE LICENSE-SCOPE.md NOTICE.md
+probe terms "${terms%/data/memes.json}" LICENSE ATTRIBUTION.md
+(cd "$cache" && sha256sum "${files[@]}") | diff -u examples/trends/licenses.sha256 - ||
+    { echo '授权或署名已变更，请重新核对。' >&2; exit 1; }

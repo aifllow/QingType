@@ -5,6 +5,7 @@
 ```sh
 sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
   libibus-1.0-5 ibus ibus-table libpinyin15 libpinyin-data libopencc1.1 libopencc-data \
+  libimepinyin-dev libimecore-dev libfcitx5utils-dev libboost-dev libime-data libime-data-language-model \
   pipewire-bin wamerican dbus-daemon wget ca-certificates tar bzip2 perl desktop-file-utils
 packaging/build-deb
 ```
@@ -13,8 +14,8 @@ packaging/build-deb
 
 ```sh
 cd dist
-sha256sum -c qingtype_1.6.0_amd64.deb.sha256
-sudo apt install ./qingtype_1.6.0_amd64.deb
+sha256sum -c qingtype_1.7.0_amd64.deb.sha256
+sudo apt install ./qingtype_1.7.0_amd64.deb
 qingtype welcome
 ```
 
@@ -22,9 +23,19 @@ qingtype welcome
 
 ## 迁移与卸载
 
-保留用户版时，在新版源码目录运行 `./install` 即可原地升级，已有词库、设置和模型会保留。升级会重启当前用户的 IBus。
+**继续用用户版**。从 1.3 至 1.6 更新，先运行下列命令，再点轻言左上角的版本号。即使这些库已作为间接依赖安装，这一步也能让 APT 保留它们。缺少依赖时，旧版可能提示「更新包校验失败」。
 
-如果之前通过源码的 `./install` 安装过轻言，在安装系统包**之前**，从本版源码目录运行 `./install --detach`。它移除当前用户版的程序和注册项，保留词库、设置和模型。操作会重启用户的 IBus，建议先结束正在进行的输入。新装用户跳过这步。
+```sh
+sudo apt install libimepinyin0 libimecore0 libime-data libime-data-language-model
+```
+
+**从用户版换到系统包**。如果以前用过 `./install`，先结束手头的输入，运行已装的轻言移除用户版程序和注册项，再用 APT 安装系统包。无需编译新版。APT 会装好依赖。
+
+```sh
+"${XDG_DATA_HOME:-$HOME/.local/share}/qingyan/app/qingyan" install --detach
+```
+
+两种方式都保留词库、设置和模型。窗口更新后请注销并重新登录。移除用户版会重启当前用户的 IBus。1.2 及更早版本需手动升级，先装齐本文开头的构建依赖，再到新版源码目录运行 `./install`。
 
 卸载系统版时，先确认有另一个可用的键盘布局，在 GNOME 键盘设置中移除轻言，然后运行 `sudo apt remove qingtype`。个人文件仍留在[用户目录](architecture.md#哪些东西会留下来)。
 

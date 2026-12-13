@@ -22,7 +22,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libgtk-4-dev libadwaita-1-dev libibus-1.0-5 \
-            libpinyin15 libpinyin-data libopencc1.1 libopencc-data \
+            libpinyin15 libpinyin-data libimepinyin-dev libimecore-dev libfcitx5utils-dev libboost-dev libopencc1.1 libopencc-data \
             wamerican espeak-ng ffmpeg jq wget ca-certificates tar bzip2
       - name: 加载离线听写组件
         run: cargo run --release --locked -- install --models-only --no-llm --accept-terms

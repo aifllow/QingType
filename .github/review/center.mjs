@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { changes, metrics } from './report.mjs'
 import { bot, decision, link, seal, title } from './decision.mjs'
-import { api, call, install, latest, proposal, read, repo, stable } from './proposal.mjs'
+import { api, call, install, latest, proposal, read, repo, stable, upstream } from './proposal.mjs'
 
 const env = process.env
 const event = read(env.GITHUB_EVENT_PATH)
@@ -46,22 +46,22 @@ function review() {
   if (trigger && (trigger.head_repository?.full_name !== repo || trigger.head_branch !== 'main' ||
       trigger.head_sha !== sha || !['push','schedule','workflow_dispatch'].includes(trigger.event))) return
   let kind = 'release', artifact = '0', evidence = '', data = ''
-  const upstream = trigger && trigger.event !== 'push' &&
-    ['.github/workflows/sources.yml','.github/workflows/industry.yml'].includes(trigger.path)
-  if (upstream && trigger.conclusion === 'failure') {
+  const type = trigger && trigger.event !== 'push' && upstream(trigger.path)
+  if (type && trigger.conclusion === 'failure') {
     const body = `[上游检查失败，查看原因](${trigger.html_url})。请先核对下载、授权范围和测试结果。本次没有发布入口。`
     note(body)
     reportIssue(`[词库] 上游检查暂停 · ${trigger.name} · ${sha.slice(0,10)}`, body)
     return
   }
-  if (upstream && trigger.conclusion === 'success') {
-    const type = trigger.path.endsWith('/sources.yml') ? 'public' : 'industry'
+  if (type && trigger.conclusion === 'success') {
     const id = proposal(trigger.id, type, sha)
     if (id) {
       kind = type
       artifact = id
       data = readFileSync('dist/review/typing.txt','utf8')
       evidence = `[候选包与抽测记录](${trigger.html_url}) · 文件保留 21 天`
+      if (trigger.path.endsWith('/trends.yml'))
+        evidence += `\n\n[新词观察清单](${trigger.html_url}#artifacts)　下载 trends-observations 查看二字词、长词和读音冲突。这些词没有加入候选包。`
     }
   }
   const formal = kind === 'release'
@@ -84,6 +84,8 @@ function review() {
   }
   const measurements = metrics(data)
   if (!measurements) throw Error('无法读取候选实测结果')
+  const trendScore = data.match(/新词前五 \d+\/\d+ → \d+\/\d+　首选变化 \d+/)
+  if (trendScore) evidence += '\n\n' + trendScore[0] + '（同一引擎，关闭个人学习和行业词库）'
   const audit = `${link}/blob/${sha}/docs/`
   const issueTitle = `[词库] ${title[kind]} · ${sha.slice(0,10)}` + (formal ? '' : ' · ' + artifact)
   const corpus = read('examples/corpus/results.json')
@@ -92,7 +94,7 @@ function review() {
     '- 送交复测后检查真人录音和合成语音。'
   const lines = [`[主分支 ${sha.slice(0,10)}](${link}/commit/${sha}) · [稳定版](${link}/tree/${base}/lexicon/v2) · [完整差异表](${runLink(env.GITHUB_RUN_ID)}#artifacts)`,
     '', delta.summary, '', '## 校验与实测', '',
-    `[公共来源](${audit}sources.md) · [行业许可](${audit}industry.md) · [语料说明](${audit}corpus.md)`, '',
+    `[公共来源](${audit}sources.md) · [新词](${audit}trends.md) · [行业许可](${audit}industry.md) · [语料说明](${audit}corpus.md)`, '',
     evidence, '', measurements, quality, '', '抽样成绩只代表本次用例，请重点核对同音词、专名和误改。']
   const body = seal(kind,sha,base,formal ? '0' : String(trigger.id),artifact,lines.join('\n'))
   mkdirSync('dist/reports',{recursive:true})

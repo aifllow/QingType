@@ -310,11 +310,11 @@ impl Composer {
             let segmented = self.has_prefix();
             let mode = item.mode;
             let mut hint = String::new();
-            if !segmented {
-                if mode == self.active {
-                    hint.clone_from(&self.learn_hint);
-                }
-            } else if self.parts.iter().all(|p| p.mode == mode)
+            if !segmented && !item.alternate_split && mode == self.active {
+                hint.clone_from(&self.learn_hint);
+            } else if segmented
+                && !item.alternate_split
+                && self.parts.iter().all(|p| p.mode == mode)
                 && let Some((n, h)) = self.decoder.parse(&raw, mode)
                 && n == raw.len()
                 && !h.split_whitespace().any(pinyin::initial)

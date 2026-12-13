@@ -11,6 +11,8 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Words = Map<String, (String, u8)>;
 
+mod trends;
+
 #[derive(Deserialize, Serialize)]
 struct Source {
     name: String,
@@ -107,11 +109,17 @@ fn pinyin(s: &str) -> String {
         .collect()
 }
 
-fn supplement(it: &str, readings: &str, base: &Value) -> Map<String, (String, u8)> {
-    let fixes: Map<_, _> = include_str!("words/readings.tsv")
-        .lines()
-        .map(|s| s.split_once('\t').unwrap())
-        .collect();
+fn reading(word: &str, raw: &str) -> String {
+    static FIXES: std::sync::LazyLock<Map<&str, &str>> = std::sync::LazyLock::new(|| {
+        include_str!("words/readings.tsv")
+            .lines()
+            .map(|s| s.split_once('\t').unwrap())
+            .collect()
+    });
+    pinyin(FIXES.get(word).copied().unwrap_or(raw))
+}
+
+fn supplement(it: &str, readings: &str, base: &Value) -> Words {
     let freq: Map<_, _> = it
         .lines()
         .filter_map(|line| {
@@ -127,12 +135,7 @@ fn supplement(it: &str, readings: &str, base: &Value) -> Map<String, (String, u8
         if !chinese.is_match(word) || excluded(word) {
             continue;
         }
-        let key = pinyin(
-            fixes
-                .get(word)
-                .copied()
-                .unwrap_or_else(|| rest.split('\t').next().unwrap()),
-        );
+        let key = reading(word, rest.split('\t').next().unwrap());
         if key.len() < 4 || !base["phrases"][&key].is_null() {
             continue;
         }
@@ -271,7 +274,8 @@ fn main() -> Result<()> {
     let base: Value = serde_json::from_str(include_str!("../lexicon/1.json"))?;
     let mut words = english(&load("en.dict.yaml")?);
     let it = load("it.txt")?;
-    let supplement = supplement(&it, &load("pinyin.dict.yaml")?, &base);
+    let readings = load("pinyin.dict.yaml")?;
+    let mut supplement = supplement(&it, &readings, &base);
     let groups = vec![languages(&load("lang.yml")?)];
     let mut names = Map::new();
     for name in base["groups"]
@@ -292,13 +296,24 @@ fn main() -> Result<()> {
     }
     let collocations = collocations(&load("mixed.dict.yaml")?, &load("zh")?, &names, &it, &base);
     let words: Map<_, _> = words.into_values().collect();
+    let trend_source = trends::extend(
+        &root,
+        fetch,
+        &sources["pinyin.dict.yaml"].url,
+        &readings,
+        &base,
+        &mut supplement,
+    )?;
+    let mut sources: Vec<_> = sources.into_values().collect();
+    if let Some(source) = trend_source {
+        sources.push(source);
+    }
     println!(
         "{} 个检索词，{} 条拼音候选，{} 个专名含搭配",
         words.len(),
         supplement.len(),
         collocations.len()
     );
-    let sources: Vec<_> = sources.into_values().collect();
     let pack = json!({"words":words,"supplement":supplement,"groups":groups,"collocations":collocations,"sources":sources});
     let mut file = tempfile::NamedTempFile::new_in(&root)?;
     serde_json::to_writer(&mut file, &pack)?;

@@ -28,7 +28,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libgtk-4-dev libadwaita-1-dev libibus-1.0-5 \
-            libpinyin15 libpinyin-data libopencc1.1 libopencc-data wamerican \
+            libpinyin15 libpinyin-data libimepinyin-dev libimecore-dev libfcitx5utils-dev libboost-dev libopencc1.1 libopencc-data wamerican \
             wget ca-certificates tar bzip2 jq
           cargo test --release --locked --example industry
           cargo build --release --locked --example industry

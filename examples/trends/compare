@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+jq -rs '
+    def candidates: .supplement | with_entries(select(.value[1] < 32));
+    (.[0] | candidates) as $a | (.[1] | candidates) as $b |
+    ["变化", "全拼", "原词", "原权重", "新词", "新权重"],
+    ((($a + $b) | keys[]) as $k |
+        $a[$k] as $x | $b[$k] as $y | select($x != $y) |
+        [(if $x == null then "新增" elif $y == null then "撤下"
+          elif $x[0] != $y[0] then "同码替换"
+          elif $x[1] > $y[1] then "降权" else "升权" end),
+          $k, $x[0], $x[1], $y[0], $y[1]]) | @tsv' "$1" "$2" > "$3"
+if [[ $(wc -l < "$3") -eq 1 ]]; then
+    echo '新词表没有变化，无需送审。'
+    rm "$3"
+    exit 0
+fi
+echo '### 待审变化'
+tail -n +2 "$3" | cut -f1 | LC_ALL=C sort | uniq -c | awk '{print "- " $2 " " $1 " 条"}'

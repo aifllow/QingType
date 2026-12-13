@@ -123,10 +123,10 @@ fn literal_parts(left: &str, right: &str) -> bool {
             .rfind(['“', '”', '「', '」', '『', '』', '‘', '’'])
             .is_some_and(|i| left[i..].starts_with(['“', '「', '『', '‘']));
     quoted || rx!(r"[a-zA-Z0-9_./\\@#$=:+%&?'\-]$|(?:变量|字段|参数|函数|命令|文件名|标识符|用户名|登录名|[账帐][户号]|(?:^|[^a-zA-Z0-9_])(?i:id|username|login|account)|名字|应用名|项目名|仓库名|叫做?|名为|命名为|缩写|识别成|误写成|写作|不是) *(?:是|为)? *[:：=]? *$").is_match(tail(left,24))
-        || rx!(r#"^([/\\@=(\x60”」』’"']|\.[A-Za-z0-9_])|^ *(?:这个词?|被)?(?:识别|拼错|听错|写错|名字|变量|用户名|登录名|文件名|仓库名|项目名|应用名|[账帐][户号])"#).is_match(right)
+        || rx!(r#"^([/\\@=(\x60”」』’"']|\.[A-Za-z0-9_])|^ *(?:这个词?|被)?(?:识别(?:为|成|错)|拼错|听错|写错|名字|变量|用户名|登录名|文件名|仓库名|项目名|应用名|[账帐][户号])"#).is_match(right)
 }
 
-pub(super) fn sound(word: &str) -> Vec<u8> {
+pub(crate) fn sound(word: &str) -> Vec<u8> {
     let mut key = Vec::new();
     for (i, c) in word.bytes().enumerate() {
         let consonant = match c {
@@ -192,6 +192,12 @@ pub(crate) fn one_edit(a: &str, b: &str) -> bool {
     }
 }
 
+pub(crate) fn brand(name: &str) -> bool {
+    name.len() >= 4
+        && name.bytes().skip(1).any(|b| b.is_ascii_uppercase())
+        && name.bytes().any(|b| b.is_ascii_lowercase())
+}
+
 pub(crate) fn resolve(
     text: String,
     protected: &[&str],
@@ -236,7 +242,18 @@ pub(crate) fn resolve(
                 .next()
                 .unwrap()
                 .to_ascii_lowercase();
-            lexicon.infer(lower, &l, &r)
+            lexicon.infer(lower, &l, &r).or_else(|| {
+                let name = lexicon.canonical(lower)?;
+                (brand(name)
+                    && !ENGLISH.words.contains(lower)
+                    && (stop == m.end() || !ENGLISH.words.contains(&word.to_ascii_lowercase()))
+                    && (l.chars().chain(r.chars()).any(super::han)
+                        || full
+                            .trim_end_matches(['。', '！', '？'])
+                            .trim()
+                            .eq_ignore_ascii_case(lower)))
+                .then_some(name)
+            })
         };
         let personal = learn
             .then(|| {
