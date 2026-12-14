@@ -319,6 +319,7 @@ fn graph(
     tracks: &[Track; 2],
     text: &[String; 5],
     counts: &Counts,
+    defer: bool,
 ) -> Result<Vec<Arc>> {
     let evidence = text
         .each_ref()
@@ -372,8 +373,14 @@ fn graph(
             keep.push((priority, i, support, original));
         }
     }
-    keep.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
-    keep.truncate(112);
+    if defer {
+        if keep.len() > 4096 {
+            return Err("候选超过 4096 个，请分段解码".into());
+        }
+    } else {
+        keep.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+        keep.truncate(112);
+    }
     keep.sort_unstable_by_key(|k| k.1);
     let mut arcs = Vec::with_capacity(keep.len() + 80);
     for (_, i, support, original) in keep {
@@ -480,6 +487,7 @@ pub(super) fn build(
     drafts: &Path,
     train: &Path,
     dynamic: bool,
+    defer: bool,
 ) -> Result<()> {
     let counts = Counts::load(train, dynamic)?;
     let mut other = BufReader::new(File::open(english)?).lines();
@@ -496,7 +504,7 @@ pub(super) fn build(
         }
         let clock = Instant::now();
         let tracks = [main, second].map(|f| Track::new(labels, &f));
-        let mut arcs = graph(labels, &tracks, &draft, &counts)?;
+        let mut arcs = graph(labels, &tracks, &draft, &counts, defer)?;
         if dynamic {
             counts.enrich(&mut arcs);
         }
@@ -521,7 +529,13 @@ mod tests {
             let frames = ids.iter().map(|&i| vec![(i, 0.)]).collect::<Vec<_>>();
             Track::new(&labels, &frames)
         });
-        graph(&labels, &tracks, &Default::default(), &Counts::default())
+        graph(
+            &labels,
+            &tracks,
+            &Default::default(),
+            &Counts::default(),
+            false,
+        )
     }
 
     #[test]

@@ -200,6 +200,13 @@ pub(super) fn restore(raw: &str, choice: Proposal) -> Option<String> {
     (index == 1 && p >= 0.70).then_some(choice.name)
 }
 
+fn guarded(w: &str, reserved: &[&str]) -> bool {
+    terms::protected_english(w, reserved)
+        || matches!(w, "nothing" | "nobody" | "nowhere" | "neither" | "nor")
+        || terms::ENGLISH.acronyms.contains(w)
+        || terms::ENGLISH.names.contains(w)
+}
+
 pub(super) fn aligned(
     raw: &str,
     arcs: [&str; 2],
@@ -207,19 +214,13 @@ pub(super) fn aligned(
     heard: &[String],
     proposal: impl Fn(&str, usize) -> Proposal,
 ) -> Option<String> {
-    let guarded = |w: &str| {
-        terms::protected_english(w, reserved)
-            || matches!(w, "nothing" | "nobody" | "nowhere" | "neither" | "nor")
-            || terms::ENGLISH.acronyms.contains(w)
-            || terms::ENGLISH.names.contains(w)
-    };
-    if guarded(raw) || raw.len() > 24 || !raw.bytes().all(|c| c.is_ascii_lowercase()) {
+    if guarded(raw, reserved)
+        || !(4..=24).contains(&raw.len())
+        || !raw.bytes().all(|c| c.is_ascii_lowercase())
+    {
         return None;
     }
     let disputed = arcs[0] != arcs[1];
-    if disputed && arcs.contains(&raw) && raw.len() < 6 {
-        return None;
-    }
     let count = 1 + usize::from(disputed && !arcs.contains(&raw));
     let mut choices = Vec::with_capacity(count);
     for (i, &word) in arcs.iter().enumerate() {
@@ -227,7 +228,7 @@ pub(super) fn aligned(
             continue;
         }
         if disputed && word.starts_with(raw)
-            || guarded(word)
+            || guarded(word, reserved)
             || !terms::ENGLISH.words.contains(word)
             || heard.iter().any(|w| w == word)
             || word.len() > 24
@@ -236,7 +237,17 @@ pub(super) fn aligned(
             return None;
         }
         let option = proposal(word, count);
-        if option.name != word || features(raw, &option)[21] < 0.70 {
+        if option.name != word {
+            return None;
+        }
+        let f = features(raw, &option);
+        let corroborated = f[9] == 1.
+            && f[10] == 1.
+            && f[22] == 1.
+            && f[21] >= 0.5
+            && word.starts_with(&raw[..1])
+            && word.ends_with(&raw[raw.len() - 2..]);
+        if !corroborated && (disputed && arcs.contains(&raw) && raw.len() < 6 || f[21] < 0.70) {
             return None;
         }
         choices.push(option);
@@ -249,17 +260,53 @@ pub(super) fn aligned(
     Some(choices.swap_remove(i.checked_sub(1)?).name)
 }
 
+// In a mixed sentence, a repeated fragment can make the best spelling shorter.
+fn fragmented(raw: &str, choice: &Proposal, p: f32) -> bool {
+    let word = choice.name.as_str();
+    let (a, b) = (raw.len(), word.len());
+    if guarded(word, &[]) {
+        return false;
+    }
+    if let Some(tail) = raw.strip_prefix(word) {
+        return b >= 6
+            && (3..b).contains(&tail.len())
+            && word[1..].contains(tail)
+            && !terms::established(tail)
+            && terms::known(tail).is_none()
+            && !guarded(tail, &[]);
+    }
+    if p < 0.75
+        || b <= a
+        || b > 2 * a
+        || word.starts_with(raw)
+        || !word.ends_with(&raw[a - 2..])
+        || features(raw, choice)[22] != 1.
+    {
+        return false;
+    }
+    let x = &choice.features;
+    let local = x[9] == 1. && x[11] == 1. && word.ends_with(&raw[1..]);
+    let strong = p >= 0.80
+        && b == a + 1
+        && x[3] == 1.
+        && word.starts_with(&raw[..2])
+        && !ambiguous(raw, word);
+    strong || (local || x[10] == 1.) && word.starts_with(&raw[..1])
+}
+
 pub(super) fn choose(
     raw: &str,
     choices: &[Proposal],
+    mixed: bool,
     donor: impl FnOnce(&str) -> bool,
 ) -> Option<usize> {
     let a = raw.len();
-    if !(6..=24).contains(&a)
+    if !(5..=24).contains(&a)
+        || !mixed && a < 6
         || !raw.bytes().all(|c| c.is_ascii_lowercase())
         || !(1..=MAX).contains(&choices.len())
         || choices.iter().any(|c| c.name.len() > MAX)
-        || !choices.iter().any(|c| c.name.len() > a)
+        || !mixed && !choices.iter().any(|c| c.name.len() > a)
         || terms::protected_english(raw, &[])
         || terms::ENGLISH.acronyms.contains(raw)
     {
@@ -270,15 +317,16 @@ pub(super) fn choose(
     let choice = choices.get(winner)?;
     let word = choice.name.as_str();
     let b = word.len();
-    if p < 0.70
-        || b <= a
-        || !terms::ENGLISH.words.contains(word)
-        || terms::protected_english(word, &[])
-        || !word.starts_with(&raw[..2])
-    {
+    if p < 0.70 || !terms::ENGLISH.words.contains(word) || terms::protected_english(word, &[]) {
         return None;
     }
 
+    if mixed && fragmented(raw, choice, p) {
+        return Some(winner);
+    }
+    if a < 6 || b <= a || !word.starts_with(&raw[..2]) {
+        return None;
+    }
     let x = &choice.features;
     let single =
         b == a + 1 && x[3] == 1. && (x[8..11].contains(&1.) || x[11..14].iter().sum::<f32>() >= 2.);
@@ -330,14 +378,19 @@ mod tests {
         assert_eq!(winner, 4);
         assert!((p - 0.7228932).abs() < 1e-5, "{p}");
         if terms::ENGLISH.words.contains("internship") {
-            assert_eq!(choose("intership", &choices, |_| false), Some(3));
+            assert_eq!(choose("intership", &choices, false, |_| false), Some(3));
         }
         choices.reverse();
         assert_eq!(NET.predict("intership", &choices).0, 1);
-        assert_eq!(choose("Intership", &choices, |_| false), None);
-        assert_eq!(choose("internshipship", &choices, |_| false), None);
+        assert_eq!(choose("Intership", &choices, false, |_| false), None);
+        assert_eq!(choose("internshipship", &choices, false, |_| false), None);
         assert_eq!(
-            choose("intership", &vec![choices[0].clone(); MAX + 1], |_| false),
+            choose(
+                "intership",
+                &vec![choices[0].clone(); MAX + 1],
+                false,
+                |_| false
+            ),
             None
         );
     }

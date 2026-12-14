@@ -169,7 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     if let [path, flag, english, drafts, train] = args.as_slice()
-        && (flag == "--joint" || flag == "--dynamic")
+        && (flag == "--joint" || flag == "--dynamic" || flag == "--pool")
     {
         let labels = vocabulary(&std::fs::read_to_string(path)?)?;
         return joint::build(
@@ -177,7 +177,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             english.as_ref(),
             drafts.as_ref(),
             train.as_ref(),
-            flag == "--dynamic",
+            flag != "--joint",
+            flag == "--pool",
         );
     }
     let [path] = args.as_slice() else {

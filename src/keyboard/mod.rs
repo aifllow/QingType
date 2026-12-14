@@ -692,7 +692,7 @@ impl Composer {
                     && !self.transient
                     && self.prose
                     && items.is_empty();
-                let (agreed, margin, votes) = self
+                let paths = self
                     .sentences
                     .as_mut()
                     .filter(|_| items.is_empty() && !self.literal_context)
@@ -709,7 +709,7 @@ impl Composer {
                             model.promote(&prefix, &mut best.choices, n)
                         }
                         Ranking::Uer(model)
-                            if !agreed && prefix.is_empty() && (10..=12).contains(&n) =>
+                            if !paths.agreed && prefix.is_empty() && (10..=12).contains(&n) =>
                         {
                             if review
                                 && let Some(alt) = best.choices.get(1)
@@ -718,14 +718,14 @@ impl Composer {
                                 model.review(
                                     &mut best.choices,
                                     1,
-                                    margin,
+                                    paths.margin,
                                     &best.hint,
                                     &mut self.decoder,
-                                    votes,
+                                    paths.votes,
                                 );
                             }
                         }
-                        Ranking::Uer(model) if !agreed || !prefix.is_empty() => {
+                        Ranking::Uer(model) if !paths.agreed || !prefix.is_empty() => {
                             model.promote(&prefix, &mut best.choices, n)
                         }
                         _ => (),
@@ -736,6 +736,9 @@ impl Composer {
                     {
                         displaced = Some(original);
                     }
+                }
+                if review {
+                    paths.supplement(&mut best);
                 }
             }
             let mut main = best.choices.into_iter();

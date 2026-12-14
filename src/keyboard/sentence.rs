@@ -197,6 +197,30 @@ fn merge_paths(choices: &mut Vec<Choice>, hint: &str, paths: &[&str], margin: f3
     }
 }
 
+#[derive(Default)]
+pub(super) struct Review {
+    pub agreed: bool,
+    pub margin: Option<f32>,
+    pub votes: u16,
+    reserve: Option<String>,
+}
+
+impl Review {
+    pub fn supplement(self, reading: &mut Reading) {
+        if let Some(text) = self.reserve
+            && let Some(tail) = reading.choices.get(PAGE - 2..PAGE)
+            && tail
+                .iter()
+                .all(|c| matches!(c.span, super::Span::Native(_)) && c.text.chars().count() < 4)
+            && !reading.choices.iter().any(|c| c.text == text)
+        {
+            reading
+                .choices
+                .insert(PAGE - 1, Choice::new(text, reading.mode));
+        }
+    }
+}
+
 impl Sentences {
     pub fn prepare(&mut self, keys: &str, mode: Mode, hint: &str) {
         match hint.split_whitespace().take(WINDOW + 1).count() {
@@ -338,15 +362,10 @@ impl Sentences {
         }
     }
 
-    pub fn combine(
-        &mut self,
-        raw: &str,
-        r: &mut Reading,
-        neural: bool,
-    ) -> (bool, Option<f32>, u16) {
+    pub fn combine(&mut self, raw: &str, r: &mut Reading, neural: bool) -> Review {
         let n = r.hint.split_whitespace().count();
         if !(4..=12).contains(&n) || r.choices[0].text.chars().count() != n {
-            return (false, None, 0);
+            return Review::default();
         }
         let canonical = r.hint.replace(' ', "'");
         let code = if r.mode == Mode::Full {
@@ -357,6 +376,7 @@ impl Sentences {
         let resplit = r.mode == Mode::Full && !raw.contains('\'');
         let mut buf = [0; 1024];
         let mut lead = None;
+        let mut reserve = None;
         let mut lines = Vec::with_capacity(PAGE + 1);
         for (i, (text, sound)) in self.decode(code, &mut buf).enumerate() {
             let alternate = sound != canonical;
@@ -369,13 +389,30 @@ impl Sentences {
             if i == 0 {
                 lead = Some(self.margin);
             }
+            if n == 4 && !lines.is_empty() {
+                if !alternate
+                    && !r.choices.iter().any(|c| c.text == text)
+                    && super::preserves_markers(&r.choices[0].text, text)
+                {
+                    reserve = Some(text.to_owned());
+                    break;
+                }
+                continue;
+            }
             lines.push((text, alternate));
-            if n == 4 {
+            if n == 4
+                && (alternate
+                    || !r.complete
+                    || neural
+                    || r.choices
+                        .get(PAGE - 2)
+                        .is_none_or(|c| !matches!(c.span, super::Span::Native(_))))
+            {
                 break;
             }
         }
         let Some(&(first, alternate)) = lines.first() else {
-            return (false, None, 0);
+            return Review::default();
         };
         let primary = &r.choices[0].text;
         let agreed = first == primary;
@@ -409,7 +446,12 @@ impl Sentences {
         } else {
             0
         };
-        (agreed && n > 4, lead.filter(|_| !alternate), votes)
+        Review {
+            agreed: agreed && n > 4,
+            margin: lead.filter(|_| !alternate),
+            votes,
+            reserve,
+        }
     }
 }
 
@@ -630,4 +672,31 @@ fn a_tied_beam_preserves_the_closer_fifth_choice() {
         .to_vec();
     merge_paths(&mut choices, "", &["四选", "备份"], 0., false);
     assert_eq!(choices[4].text, "五选");
+}
+
+#[test]
+fn a_short_reserve_shares_the_first_page_with_a_prefix() {
+    let mode = Mode::Full;
+    let mut reading = Reading {
+        mode,
+        n: 14,
+        complete: true,
+        hint: "xian zai you kong".into(),
+        choices: ["现在有孔", "现在有控", "现在又空", "现在", "现"]
+            .map(|s| Choice::native(s.into(), mode, super::Span::Native(0)))
+            .to_vec(),
+    };
+    let offer = |s: &str| Review {
+        reserve: Some(s.into()),
+        ..Review::default()
+    };
+    offer("现在又空").supplement(&mut reading);
+    assert_eq!(reading.choices.len(), PAGE);
+    offer("现在有空").supplement(&mut reading);
+    assert_eq!(reading.choices[3].text, "现在");
+    assert_eq!(reading.choices[4].text, "现在有空");
+    assert_eq!(reading.choices[5].text, "现");
+    reading.choices.remove(3);
+    offer("现在又控").supplement(&mut reading);
+    assert_eq!(reading.choices.len(), PAGE);
 }

@@ -240,6 +240,21 @@ impl Lexicon {
         let heard = english(text);
         let other = readings.map(english);
         let mut decisions = Vec::new();
+        let mixed = std::cell::LazyCell::new(|| {
+            other.iter().any(|s| !s.is_empty())
+                && !super::sensitive(text)
+                && text.chars().any(|c| matches!(c, '㐀'..='鿿'))
+                && heard
+                    .iter()
+                    .filter(|w| {
+                        w.len() >= 4
+                            && !terms::established(w)
+                            && self.canonical(w).is_none()
+                            && self.index.word(w).is_none()
+                    })
+                    .nth(1)
+                    .is_none()
+        });
         for (pos, m) in terms::english().find_iter(text).enumerate() {
             let raw = &heard[pos];
             if m.as_str().bytes().skip(1).any(|c| c.is_ascii_uppercase())
@@ -342,7 +357,7 @@ impl Lexicon {
                             })
                         && !recovery::competing_edit(self, raw)
                 };
-                recovery::choose(m.as_str(), &options, donor)
+                recovery::choose(m.as_str(), &options, *mixed, donor)
                     .map(|i| &options[i].name)
                     .filter(|name| self.canonical(name).is_none())
                     .cloned()
@@ -470,6 +485,50 @@ mod tests {
             "dicus dicus",
         ] {
             assert_eq!(run(text, &[], true), text);
+        }
+    }
+
+    #[test]
+    fn one_uncertain_word_can_lose_an_echo_or_regain_missing_letters() {
+        let dict = lexicon::current();
+        let run = |text: &str, reserved: &[&str]| {
+            let mut out = text.to_owned();
+            let votes = dict.decisions(text, [text, "", ""], reserved);
+            dict.model.as_ref().unwrap().rewrite(&mut out, &votes);
+            out
+        };
+        if terms::ENGLISH.words.contains("colorful") {
+            let input = "还要再看 colorfulful 这个例子。";
+            assert_eq!(run(input, &[]), "还要再看 colorful 这个例子。");
+            for keep in ["colorfulful", "colorful"] {
+                assert_eq!(run(input, &[keep]), input);
+            }
+        }
+        if terms::ENGLISH.words.contains("customer") {
+            assert_eq!(run("再看 cusomer 的例子", &[]), "再看 customer 的例子");
+        }
+        for literal in [
+            "colorfulful",
+            "这个叫 colorfulful",
+            "变量名是 cusomer",
+            "函数名为 colorfulful",
+            "参数名：cusomer",
+            "文件夹名是 colorfulful",
+            "昵称是 cusomer",
+            "请保留 cusomer 的拼法",
+            "不要把 cusomer 改成别的",
+            "就写 colorfulful 这几个字",
+            "在终端输入 cusomer",
+            "访问 cusomer?a=b",
+            "再看 colorfulful:443",
+            "访问 cusomer#doc",
+            "再看 colorfulful.py",
+            "这个 ColorfulFul 例子",
+            "保留 happinessapp 这个词",
+            "路径 /cusomer/test",
+            "再看 colorfulful 和 qzqzqz 两处",
+        ] {
+            assert_eq!(run(literal, &[]), literal);
         }
     }
 

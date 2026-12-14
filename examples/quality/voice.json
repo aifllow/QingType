@@ -1,10 +1,10 @@
 {
   "false_edits": 0,
   "final_errors": 2,
-  "final_p95_ms": 972,
-  "max_process_mib": 649,
-  "p95_ms": 978,
+  "final_p95_ms": 1167,
+  "max_process_mib": 650,
+  "p95_ms": 1173,
   "raw_errors": 3,
   "samples": 6,
-  "digest": "95055504f08ce558a28c1bdf868b113303322f70489b820aa228ae32f6b57378"
+  "digest": "52e5438c4d2fe1608053e6a47defa4e89d827474bfc9d4d0281fb323e05354de"
 }

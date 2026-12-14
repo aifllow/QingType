@@ -4,14 +4,14 @@ use serde::Deserialize;
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
-const MAX: usize = 112 + 80;
+const POOL: usize = 4096;
 const CHANNELS: usize = 512;
 const MAX_FRAMES: usize = 384;
 const FEATURES: usize = 110;
 const WIDTH: usize = 32;
 const HEAD: usize = WIDTH / 2;
 
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Deserialize, serde::Serialize, Clone)]
 struct Arc(String, u32, u32, Vec<f32>);
 
 fn distance(gap: u32) -> usize {
@@ -19,6 +19,10 @@ fn distance(gap: u32) -> usize {
 }
 
 impl Arc {
+    fn guide(&self) -> bool {
+        self.3[0] < 0. || self.3[20] > 0. || self.3[41] > 0.
+    }
+
     fn relation(&self, other: &Self) -> usize {
         let bucket = if self.1 > other.2 {
             3 + distance(self.1 - other.2)
@@ -35,8 +39,20 @@ impl Arc {
 
 #[derive(Deserialize)]
 struct Linear {
+    #[serde(deserialize_with = "columns")]
     weight: Vec<Vec<f32>>,
     bias: Vec<f32>,
+}
+
+fn columns<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Vec<f32>>, D::Error> {
+    let rows = Vec::<Vec<f32>>::deserialize(input)?;
+    let n = rows.first().map_or(0, Vec::len);
+    if !(1..=CHANNELS).contains(&n) || rows.len() > WIDTH * 3 || rows.iter().any(|r| r.len() != n) {
+        return Err(serde::de::Error::custom("权重矩阵维度不一致"));
+    }
+    Ok((0..n)
+        .map(|j| rows.iter().map(|row| row[j]).collect())
+        .collect())
 }
 
 fn dot(x: &[f32], y: &[f32]) -> f32 {
@@ -46,13 +62,19 @@ fn dot(x: &[f32], y: &[f32]) -> f32 {
 impl Linear {
     fn fits(&self, n: usize, m: usize) -> bool {
         self.bias.len() == m
-            && self.weight.len() == m
-            && self.weight.iter().all(|w| w.len() == n && finite(w))
+            && self.weight.len() == n
+            && self.weight.iter().all(|w| w.len() == m && finite(w))
             && finite(&self.bias)
     }
 
     fn apply<const M: usize>(&self, x: &[f32]) -> [f32; M] {
-        std::array::from_fn(|i| dot(&self.weight[i], x) + self.bias[i])
+        let mut y = [0.; M];
+        for (col, &v) in self.weight.iter().zip(x) {
+            for (e, &w) in y.iter_mut().zip(col) {
+                *e += v * w;
+            }
+        }
+        std::array::from_fn(|i| y[i] + self.bias[i])
     }
 }
 
@@ -138,8 +160,13 @@ impl Encoder {
         self.input.apply(&z)
     }
 
-    fn encode(&self, x: &[Row], relation: impl Fn(usize, usize) -> usize) -> Vec<Row> {
-        let mut logits = vec![0.; x.len()];
+    fn encode(
+        &self,
+        x: &[Row],
+        keys: impl ExactSizeIterator<Item = usize> + Clone,
+        relation: impl Fn(usize, usize) -> usize,
+    ) -> Vec<Row> {
+        let mut logits = vec![0.; keys.len()];
         let qkv: Vec<[f32; WIDTH * 3]> = x.iter().map(|z| self.qkv.apply(z)).collect();
         (0..x.len())
             .map(|i| {
@@ -147,14 +174,15 @@ impl Encoder {
                 for (head, bias) in self.time.iter().enumerate() {
                     let start = head * HEAD;
                     let query = &qkv[i][start..start + HEAD];
-                    for (j, score) in logits.iter_mut().enumerate() {
+                    for (score, j) in logits.iter_mut().zip(keys.clone()) {
                         let k = WIDTH + start;
                         let relation = if i == j { 0 } else { relation(i, j) };
                         *score = dot(query, &qkv[j][k..k + HEAD]) * 0.25 + bias[relation];
                     }
                     let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
                     let mut sum = 0.;
-                    for (score, v) in logits.iter().zip(&qkv) {
+                    for (score, j) in logits.iter().zip(keys.clone()) {
+                        let v = &qkv[j];
                         let p = (score - max).exp();
                         sum += p;
                         for k in start..start + HEAD {
@@ -179,7 +207,7 @@ impl Acoustic {
             .iter()
             .map(|f| self.frames.project::<CHANNELS>(f).map(silu))
             .collect();
-        let hidden = self.frames.encode(&x, |i, j| {
+        let hidden = self.frames.encode(&x, 0..x.len(), |i, j| {
             (if i > j { 14 } else { 18 }) + distance(i.abs_diff(j) as u32)
         });
         for (word, arc) in words.iter_mut().zip(arcs) {
@@ -203,7 +231,7 @@ impl Model {
                 .is_none_or(|a| a.frames.valid(CHANNELS) && a.fusion.fits(WIDTH, WIDTH))
     }
 
-    fn scores(&self, arcs: &[Arc], frames: &[Vec<f32>]) -> Vec<f32> {
+    fn scores(&self, arcs: &[Arc], frames: &[Vec<f32>], sparse: bool) -> Vec<f32> {
         let mut words: Vec<_> = arcs
             .iter()
             .map(|a| self.words.project::<FEATURES>(&a.3))
@@ -214,12 +242,76 @@ impl Model {
         for w in &mut words {
             *w = w.map(silu);
         }
+        let keys = attention_keys(arcs, sparse);
         self.words
-            .encode(&words, |i, j| arcs[i].relation(&arcs[j]))
+            .encode(&words, keys.iter().copied(), |i, j| {
+                arcs[i].relation(&arcs[j])
+            })
             .iter()
             .map(|z| sigmoid(self.readout.apply::<1>(z)[0]))
             .collect()
     }
+}
+
+// Every arc is a query. Sparse attention takes its keys from the two original paths.
+fn attention_keys(arcs: &[Arc], sparse: bool) -> Vec<usize> {
+    let mut keys: Vec<_> = (0..arcs.len())
+        .filter(|&i| !sparse || arcs[i].guide())
+        .collect();
+    if keys.is_empty() && !arcs.is_empty() {
+        keys.push(0);
+    }
+    keys
+}
+
+fn shortlist(arcs: &[Arc], scores: &[f32], ratio: f32) -> Vec<usize> {
+    let mut peak = std::collections::HashMap::<u32, f32>::new();
+    for (a, &p) in arcs.iter().zip(scores) {
+        if !anchor(&a.0) {
+            let top = peak.entry(a.1).or_default();
+            *top = top.max(p);
+        }
+    }
+    let mut english: Vec<_> = (0..arcs.len())
+        .filter(|&i| {
+            let a = &arcs[i];
+            !anchor(&a.0) && (a.guide() || scores[i] >= (peak[&a.1] * ratio).max(0.01))
+        })
+        .collect();
+    if english.len() > 112 {
+        english.sort_by(|&a, &b| {
+            arcs[b]
+                .guide()
+                .cmp(&arcs[a].guide())
+                .then_with(|| scores[b].total_cmp(&scores[a]))
+        });
+        english.truncate(112);
+        english.sort_unstable();
+    }
+    let mut selected = english.into_iter().peekable();
+    arcs.iter()
+        .enumerate()
+        .filter_map(|(i, a)| (anchor(&a.0) || selected.next_if_eq(&i).is_some()).then_some(i))
+        .collect()
+}
+
+fn route(
+    gate: &Model,
+    joint: &Model,
+    arcs: &[Arc],
+    frames: &[Vec<f32>],
+) -> Result<Vec<f32>, &'static str> {
+    let prior = gate.scores(arcs, &[], true);
+    if !finite(&prior) {
+        return Err("无效初筛分数");
+    }
+    let keep = shortlist(arcs, &prior, 0.10);
+    let reduced: Vec<_> = keep.iter().map(|&i| arcs[i].clone()).collect();
+    let mut scores = vec![0.; arcs.len()];
+    for (i, p) in keep.into_iter().zip(joint.scores(&reduced, frames, false)) {
+        scores[i] = p;
+    }
+    Ok(scores)
 }
 
 fn aligned(id: &str, arcs: &[Arc], frame_id: &str, frames: &[Vec<f32>]) -> bool {
@@ -262,10 +354,14 @@ fn anchor(w: &str) -> bool {
 }
 
 fn valid(arcs: &[Arc]) -> bool {
+    within(arcs, 112)
+}
+
+fn within(arcs: &[Arc], limit: usize) -> bool {
     let mut previous = None;
     let mut count = 0;
     let mut ids = std::collections::HashSet::new();
-    arcs.len() <= MAX
+    arcs.len() <= limit + 80
         && arcs.is_sorted_by_key(|a| a.2)
         && arcs.iter().all(|Arc(w, l, r, x)| {
             if l > r
@@ -283,7 +379,7 @@ fn valid(arcs: &[Arc]) -> bool {
             }
         })
         && count <= 80
-        && arcs.len() - count <= 112
+        && arcs.len() - count <= limit
 }
 
 fn blocked(arcs: &[Arc]) -> Vec<bool> {
@@ -502,7 +598,7 @@ fn coverage(path: &str) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let name = args.next().ok_or(
-        "用法  voice_path model.json cost [--joint|--dynamic|--posterior|--lattice N] [frames.jsonl] < arcs.jsonl",
+        "用法  voice_path model.json cost [--joint|--dynamic|--posterior|--lattice N|--screen|--early|--route gate.json] [frames.jsonl] < arcs.jsonl",
     )?;
     if name == "--coverage" {
         let refs = args.next().ok_or("缺少参考词文件")?;
@@ -515,6 +611,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model: Model = serde_json::from_slice(&std::fs::read(name)?)?;
     let mode = args.next();
     let joint = mode.is_some();
+    let sparse = matches!(mode.as_deref(), Some("--screen" | "--early"));
+    if sparse && model.acoustic.is_some() {
+        return Err("首轮选路需使用无隐层输入的词模型".into());
+    }
+    let gate = if mode.as_deref() == Some("--route") {
+        let path = args.next().ok_or("缺少初筛模型")?;
+        let g: Model = serde_json::from_slice(&std::fs::read(path)?)?;
+        if !g.valid() || g.acoustic.is_some() || model.acoustic.is_none() {
+            return Err("请同时提供联合声学模型和独立词模型".into());
+        }
+        Some(g)
+    } else {
+        None
+    };
     let width = if mode.as_deref() == Some("--lattice") {
         let n: usize = args.next().ok_or("缺少每帧词数上限")?.parse()?;
         if !(1..=16).contains(&n) {
@@ -526,8 +636,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let dynamic = match mode.as_deref() {
         None | Some("--joint" | "--lattice") => false,
-        Some("--dynamic" | "--posterior") => true,
-        _ => return Err("仅支持 --joint、--dynamic、--posterior 或 --lattice".into()),
+        Some("--dynamic" | "--posterior" | "--screen" | "--early" | "--route") => true,
+        _ => return Err("未知的选路模式".into()),
     };
     let mut input = match (model.acoustic.is_some(), args.next()) {
         (true, Some(path)) if joint => Some(io::BufReader::new(std::fs::File::open(path)?).lines()),
@@ -545,7 +655,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             (String::new(), serde_json::from_str(&line)?)
         };
-        if !valid(&arcs) || joint && id.trim().is_empty() {
+        if !within(&arcs, if sparse || gate.is_some() { POOL } else { 112 })
+            || joint && id.trim().is_empty()
+        {
             return Err("候选的区间、顺序或特征有误".into());
         }
         let mut frames = Vec::new();
@@ -558,7 +670,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frames = data;
         }
         let start = Instant::now();
-        let scores = model.scores(&arcs, &frames);
+        let scores = if let Some(g) = &gate {
+            route(g, &model, &arcs, &frames)?
+        } else {
+            model.scores(&arcs, &frames, sparse)
+        };
         if !scores.iter().all(|x| x.is_finite()) {
             return Err("无效分数".into());
         }
@@ -567,7 +683,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             scores
         };
-        if let Some(n) = width {
+        if mode.as_deref() == Some("--screen") {
+            let kept: Vec<_> = shortlist(&arcs, &scores, cost)
+                .into_iter()
+                .map(|i| &arcs[i])
+                .collect();
+            serde_json::to_writer(&mut output, &(id, kept))?;
+        } else if let Some(n) = width {
             let kept: Vec<_> = lattice(&arcs, &scores, cost, n)
                 .into_iter()
                 .map(|i| &arcs[i])
@@ -609,6 +731,58 @@ mod tests {
     use super::*;
     fn arc(w: &str, a: u32, b: u32) -> Arc {
         Arc(w.into(), a, b, vec![0.; FEATURES])
+    }
+
+    #[test]
+    fn columns_keep_the_original_order_of_each_dot_product() {
+        let m: Linear =
+            serde_json::from_str(r#"{"weight":[[1,2,3],[-1,-2,-3]],"bias":[1,-2]}"#).unwrap();
+        assert!(m.fits(3, 2));
+        assert!(!m.fits(2, 3));
+        assert_eq!(m.apply(&[2., 4., 5.]), [26., -27.]);
+        assert!(serde_json::from_str::<Linear>(r#"{"weight":[[1],[2,3]],"bias":[0,0]}"#).is_err());
+    }
+
+    #[test]
+    fn sparse_queries_keep_local_competitors_and_both_tracks() {
+        let mut arcs = [
+            arc("不", 0, 0),
+            arc("now", 0, 0),
+            arc("no", 0, 0),
+            arc("on", 2, 2),
+            arc("at", 2, 2),
+            arc("ok", 3, 3),
+            arc("it", 4, 4),
+        ];
+        arcs[0].3[0] = -1.;
+        arcs[5].3[20] = 1.;
+        arcs[6].3[41] = 1.;
+        assert_eq!(attention_keys(&arcs, true), [0, 5, 6]);
+        assert_eq!(attention_keys(&arcs[1..5], true), [0]);
+        assert_eq!(attention_keys(&arcs, false).len(), arcs.len());
+        assert!(attention_keys(&[], true).is_empty());
+        let p = [0.99, 0.8, 0.07, 0.02, 0.009, 0., 0.];
+        assert_eq!(shortlist(&arcs, &p, 0.1), [0, 1, 3, 5, 6]);
+        assert_eq!(protected_path(&arcs, &p, 0.1), [0]);
+    }
+
+    #[test]
+    fn a_late_acoustic_peak_can_survive_the_old_word_limit() {
+        let mut arcs: Vec<_> = (0..120).map(|i| arc("go", i, i)).collect();
+        arcs[0].3[20] = 1.;
+        let mut p = vec![0.2; arcs.len()];
+        p[0] = 0.;
+        p[119] = 0.99;
+        assert!(!valid(&arcs));
+        assert!(within(&arcs, POOL));
+        let indices = shortlist(&arcs, &p, 0.1);
+        assert_eq!(indices.len(), 112);
+        assert_eq!(indices.first(), Some(&0));
+        assert_eq!(indices.last(), Some(&119));
+        let retained: Vec<_> = indices.iter().map(|&i| arcs[i].clone()).collect();
+        assert!(valid(&retained));
+        arcs[5].3[20] = f32::NAN;
+        assert!(!within(&arcs, POOL));
     }
 
     #[test]

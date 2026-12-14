@@ -14,16 +14,16 @@ Under **偏好 → 外观**, pick [Prism](docs/media/prism.webp), [Pulse](docs/m
 
 On multicore systems, QingType looks up words and builds full sentences in parallel. If the first choice has a wrong character, look for the complete sentence further down the list. While you keep talking, QingType can review the previous phrase locally. It checks where an English word fell in the recording before filling in a missing sound. On supported NVIDIA systems, it can load the optional editor while you are still speaking. The [benchmarks](docs/verification.md) distinguish shipping features from our [experimental Transformer reranker](docs/training.md).
 
-With the optional context model, QingType 1.18 moves 赶到 (to arrive) ahead of 感到 (to feel) in 我想在银行关门之前赶到那里. It reuses five Pinyin paths and the context scores already on hand. This put 30 more sentences first in development replay. On [96 fresh messages](docs/verification.md), first choices stayed the same.
+Type 我妈妈把我的头发剪得太短了 (Mom cut my hair too short). With the optional context model, QingType 1.19 picks 剪得 over the similar-sounding 间的 by checking both characters together. [See how often it works on fresh messages](docs/verification.md).
 
 ## Install
 
 The package targets **Ubuntu 26.04 x86-64 with GNOME and IBus**. The interface is in Chinese. If you previously ran `./install`, run `./install --detach` from the 1.8 source tree before installing the system package. It keeps your settings and models.
 
-Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.18.0/qingtype_1.18.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.18.0/qingtype_1.18.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
+Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.19.0/qingtype_1.19.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.19.0/qingtype_1.19.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
 
 ```sh
-sha256sum -c qingtype_1.18.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.18.0_amd64.deb
+sha256sum -c qingtype_1.19.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.19.0_amd64.deb
 ```
 
 Open **轻言 · QingType**, click **启用轻言** and pick QingType in the top bar. Sign out and back in if it hasn't appeared. The keyboard needs no model downloads.

@@ -132,3 +132,29 @@ target/release/examples/acoustic --cascade cross.path joint.path learned.path < 
 | CS-Dialogue | 369 / 521 | 369 / 521 | 369 / 521 |
 
 历史组多余英文从 243 降到 240，整段完全命中从 84 增至 85。这里复用了分段语音上预先跑好的模型输出，完整推理仍需额外算力。不能把这组成绩当作安装版的实时表现。
+
+## 剪枝前选路
+
+如果一个英文词排在第 113 位，原先的联合模型看不到它。现在先保留按声学证据合并的词和时间范围，由一层双头 Transformer 给每条候选打分，注意力集中在两路原始识别和中文、数字上。仍有上游概率下限和相邻帧合并，单段上限为 4,096 条英文候选。
+
+每个起点按局部最高分的十分之一筛选，最低 0.01。优先保留原始路径，最多让 112 条英文和全部中文、数字进入下一步。联合模型在这张小图上读编码器特征，初筛分和联合分按 1 比 2 合并。载入权重时把每个输入对应的输出系数放在一起，保持逐项相加的顺序。
+
+下列命令展示两个实验工具的接口。初筛和联合模型使用开发轨迹及三个旧模型的分数训练，权重和中间轨迹未随仓库分发。
+
+```sh
+target/release/examples/acoustic tokens.txt --pool english.jsonl draft.jsonl train.tsv < auto.jsonl > pool.jsonl
+target/release/examples/voice_path gate.json 0.10 --screen < pool.jsonl > shortlist.jsonl
+target/release/examples/voice_path joint.json 0.20 --route gate.json frames.jsonl < pool.jsonl
+```
+
+同一套分段和帧，逐词统计英文命中。右栏经过额外的文字保护和两次核对，两个实验方案得到相同的命中数。
+
+| 语料 | 原联合模型 | 先筛再联合 | 核对后两者 |
+| --- | ---: | ---: | ---: |
+| ASCEND 验证 | 648 | 644 | 616 / 851 |
+| ASCEND 历史 | 750 | 739 | 636 / 952 |
+| CS-Dialogue | 394 | 393 | 369 / 521 |
+
+历史组多出的英文也从 207 增至 213。373 段的选路中位耗时从 2.41 降至 1.11 毫秒，包含矩阵布局优化，不含声学编码、建图和成稿。速度收益未抵消误选风险，实验仍与安装版分开。
+
+相关研究可读 [Lattention](https://arxiv.org/abs/2111.10157) 和 [Pruned RNN-T](https://arxiv.org/abs/2206.13236)。

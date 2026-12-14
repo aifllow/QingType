@@ -415,6 +415,25 @@ fn supported_site(pos: &[usize], votes: u16, left: &[f32], right: &[f32]) -> Opt
         .map(|i| pos[i])
 }
 
+fn consensus(pos: &[usize], votes: u16, margin: f32, left: &[f32], right: &[f32]) -> bool {
+    if !margin.is_finite()
+        || margin < 0.3
+        || !pos
+            .iter()
+            .all(|&j| j < u16::BITS as usize && votes & (1 << j) != 0)
+    {
+        return false;
+    }
+    if pos.len() == 1 {
+        return margin >= 0.6 && right[0] >= 2.5 && right[0] - left[0] >= 1.;
+    }
+    mean(right) >= mean(left)
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| *b >= 1. && b - a >= -1.5)
+}
+
 fn decide(choices: &mut Vec<Choice>, target: usize, pos: &[usize], logits: &[f32], margin: f32) {
     let (left, right) = logits.split_at(pos.len());
     let avg = [mean(left), mean(right)];
@@ -688,12 +707,14 @@ impl Model {
         if let Some((pair, hidden)) = self.logits("", [base, alt], &pos, None) {
             let predicted = super::contrast::generate(&base.text, &alt.text, &pos, &pair, margin);
             let (left, right) = pair.split_at(pos.len());
-            let common = supported_site(&pos, votes, left, right).map(|j| {
-                let span = j * 3..j * 3 + 3;
-                let mut text = base.text.clone();
-                text.replace_range(span.clone(), &alt.text[span]);
-                text
-            });
+            let common = supported_site(&pos, votes, left, right)
+                .map(|j| {
+                    let span = j * 3..j * 3 + 3;
+                    let mut text = base.text.clone();
+                    text.replace_range(span.clone(), &alt.text[span]);
+                    text
+                })
+                .or_else(|| consensus(&pos, votes, margin, left, right).then(|| alt.text.clone()));
             let original = (common.is_some() || predicted.is_some()).then(|| base.text.clone());
             decide(choices, target, &pos, &pair, margin);
             if let (Some(text), Some(previous)) = (predicted, &original)
@@ -995,4 +1016,19 @@ fn a_single_site_needs_both_context_and_path_agreement() {
     assert_eq!(pick(0b10_1000), None);
     assert_eq!(pick(0b10_1010), Some(1));
     assert_eq!(pick(u16::MAX), Some(8));
+}
+
+#[test]
+fn path_consensus_needs_each_position_and_context_support() {
+    let both = (1 << 3) | (1 << 5);
+    let supported = |votes, margin, right| consensus(&[3, 5], votes, margin, &[3., 4.], right);
+    assert!(supported(both, 0.6, &[2., 6.]));
+    assert!(!supported(1 << 3, 0.6, &[2., 6.]));
+    assert!(!supported(both, f32::NAN, &[2., 6.]));
+    assert!(!supported(both, 0.2, &[2., 6.]));
+    assert!(!supported(both, 0.6, &[2., 4.]));
+    assert!(!supported(both, 0.6, &[1., 9.]));
+    assert!(consensus(&[3], both, 0.7, &[3.], &[5.]));
+    assert!(!consensus(&[3], both, 0.7, &[4.5], &[5.]));
+    assert!(!consensus(&[16], u16::MAX, 0.7, &[3.], &[5.]));
 }

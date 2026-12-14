@@ -46,11 +46,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.18.0](https://github.com/aifllow/QingType/releases/download/v1.18.0/qingtype_1.18.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.18.0/qingtype_1.18.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.19.0](https://github.com/aifllow/QingType/releases/download/v1.19.0/qingtype_1.19.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.19.0/qingtype_1.19.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.18.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.18.0_amd64.deb
+   sha256sum -c qingtype_1.19.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.19.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
@@ -93,7 +93,7 @@
 
 多核电脑上，轻言用 Rust 同时查词和组句，连拼写建议也一起算。听写在独立进程里运行，更新词库时也能照常打字。
 
-「我想在银行关门之前赶到那里」。以前要翻到第四项，才能把「感到」换成「赶到」。装有语境选词的轻言 1.18 会再看一遍这句话，五条拼音路径都选「赶到」，语境也支持，就把它放在第一位。[看看它还选对了哪些句子](docs/verification.md)。
+「我妈妈把我的头发剪得太短了。」以前，轻言会把「剪得」打成「间的」。现在装有语境选词的轻言能把两个字放在一起看，按空格就能选对这句话。[看看新旧两版逐句怎么选](docs/verification.md)。
 
 [架构与源码](docs/architecture.md)　·　[性能和准确率](docs/verification.md)　·　[自己构建 .deb](docs/build.md)
 
