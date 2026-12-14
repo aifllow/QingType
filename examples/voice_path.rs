@@ -9,7 +9,7 @@ const FEATURES: usize = 110;
 const WIDTH: usize = 32;
 const HEAD: usize = WIDTH / 2;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Arc(String, u32, u32, Vec<f32>);
 
 fn distance(gap: u32) -> usize {
@@ -309,6 +309,53 @@ fn protected_path(arcs: &[Arc], scores: &[f32], cost: f32) -> Vec<usize> {
     path(arcs, &weights, cost)
 }
 
+// Each interval competes with the best complete path through it, including both flanks.
+fn lattice(arcs: &[Arc], scores: &[f32], cost: f32, width: usize) -> Vec<usize> {
+    let blocked = blocked(arcs);
+    let mut prefix = vec![0f32; arcs.len() + 1];
+    let mut suffix = prefix.clone();
+    let mut edges = Vec::new();
+    for (i, arc) in arcs.iter().enumerate() {
+        prefix[i + 1] = prefix[i];
+        if !blocked[i] {
+            let start = arcs[..i].partition_point(|a| a.2 < arc.1);
+            let gain = scores[i] - cost;
+            prefix[i + 1] = prefix[i + 1].max(prefix[start] + gain);
+            edges.push((start, i, gain));
+        }
+    }
+    let mut reverse = edges.iter().rev().peekable();
+    for i in (0..arcs.len()).rev() {
+        suffix[i] = suffix[i].max(suffix[i + 1]);
+        if let Some(&(start, _, gain)) = reverse.next_if(|edge| edge.1 == i) {
+            suffix[start] = suffix[start].max(suffix[i + 1] + gain);
+        }
+    }
+    let mut selected = protected_path(arcs, scores, cost);
+    let mut keep = vec![false; arcs.len()];
+    for &i in &selected {
+        keep[i] = true;
+    }
+    let mut load = vec![0; arcs.len()];
+    for &(start, i, _) in &edges {
+        if keep[i] {
+            load[start..=i].fill(1);
+        }
+    }
+    let rank = |&(start, i, gain): &(usize, usize, f32)| prefix[start] + gain + suffix[i + 1];
+    edges.sort_by(|a, b| rank(b).total_cmp(&rank(a)));
+    for (start, i, _) in edges {
+        if !keep[i] && load[start..=i].iter().all(|&n| n < width) {
+            for n in &mut load[start..=i] {
+                *n += 1;
+            }
+            selected.push(i);
+        }
+    }
+    selected.sort_unstable();
+    selected
+}
+
 fn resolve_boundary(arcs: &[Arc], scores: &[f32], cost: f32, picks: &mut [usize]) {
     const GUARDED: &str = "0123456789不未无勿没别禁止否一七万三两九二五亖京亿什仟仨伍佰俩倆億兆兩八六十千卄卅卌叁参參叄四壱壹幺廾廿弌弍弎弐拐拾捌柒洞漆玖百皕秭肆萬貮貳贰鈎钩阡陆陌陸零";
     let mut swap = None;
@@ -406,7 +453,7 @@ fn coverage(path: &str) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let name = args.next().ok_or(
-        "用法  voice_path model.json cost [--joint|--dynamic [frames.jsonl]] < arcs.jsonl",
+        "用法  voice_path model.json cost [--joint|--dynamic|--lattice N] [frames.jsonl] < arcs.jsonl",
     )?;
     if name == "--coverage" {
         let refs = args.next().ok_or("缺少参考词文件")?;
@@ -419,10 +466,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model: Model = serde_json::from_slice(&std::fs::read(name)?)?;
     let mode = args.next();
     let joint = mode.is_some();
+    let width = if mode.as_deref() == Some("--lattice") {
+        let n: usize = args.next().ok_or("缺少每帧词数上限")?.parse()?;
+        if !(1..=16).contains(&n) {
+            return Err("每帧可留 1 至 16 个词".into());
+        }
+        Some(n)
+    } else {
+        None
+    };
     let dynamic = match mode.as_deref() {
-        None | Some("--joint") => false,
+        None | Some("--joint" | "--lattice") => false,
         Some("--dynamic") => true,
-        _ => return Err("仅支持 --joint 或 --dynamic".into()),
+        _ => return Err("仅支持 --joint、--dynamic 或 --lattice".into()),
     };
     let mut input = match (model.acoustic.is_some(), args.next()) {
         (true, Some(path)) if joint => Some(io::BufReader::new(std::fs::File::open(path)?).lines()),
@@ -457,7 +513,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !scores.iter().all(|x| x.is_finite()) {
             return Err("无效分数".into());
         }
-        if joint {
+        if let Some(n) = width {
+            let kept: Vec<_> = lattice(&arcs, &scores, cost, n)
+                .into_iter()
+                .map(|i| &arcs[i])
+                .collect();
+            serde_json::to_writer(&mut output, &(id, kept))?;
+        } else if joint {
             let mut picks = protected_path(&arcs, &scores, cost);
             if dynamic {
                 resolve_boundary(&arcs, &scores, cost, &mut picks);
@@ -509,6 +571,23 @@ mod tests {
         assert_eq!(ceiling(&arcs, &words(&["a", "a", "a"]), false), 2);
         assert_eq!(ceiling(&arcs, &words(&["a", "b", "a"]), true), 1);
         assert_eq!(ceiling(&[], &words(&["a"]), true), 0);
+    }
+
+    #[test]
+    fn lattice_prefers_compatible_alternatives_and_protects_anchors() {
+        let arcs = [
+            arc("left", 0, 0),
+            arc("next", 0, 0),
+            arc("wide", 0, 1),
+            arc("right", 1, 1),
+            arc("unsafe", 2, 2),
+            arc("三", 3, 3),
+        ];
+        let scores = [0.9, 0.6, 0.95, 0.9, 1., 0.];
+        assert_eq!(lattice(&arcs, &scores, 0.2, 1), [0, 3, 5]);
+        assert_eq!(lattice(&arcs, &scores, 0.2, 2), [0, 1, 3, 5]);
+        assert_eq!(lattice(&arcs, &scores, 0.2, 3), [0, 1, 2, 3, 5]);
+        assert!(lattice(&[], &[], 0.2, 2).is_empty());
     }
 
     #[test]

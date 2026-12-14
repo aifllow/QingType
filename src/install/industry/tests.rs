@@ -176,6 +176,20 @@ fn prefer_the_longest_unambiguous_term() {
     assert_eq!(find_term(&packs, "ping guo shu he ping guo shu", 7), None);
     packs.insert("b".into(), pack("pingguoshu", "苹果书"));
     assert_eq!(find_term(&packs, hint, 9), None);
+    let both = "ping guo shu he ping guo shu";
+    assert!(loses(&packs, both, "苹果树和苹果书", "苹果书和苹果书"));
+    assert!(loses(&packs, both, "苹果树和苹果书", "苹果树和苹果树"));
+    assert!(!loses(&packs, both, "苹过树和苹果书", "苹果树和苹果书"));
     packs.insert("c".into(), pack("hongpingguoshu", "红苹果树"));
+    packs.insert(
+        "long".into(),
+        pack("zhonghuarenmingongheguominfa", "中华人民共和国民法"),
+    );
+    assert!(loses(
+        &packs,
+        "zhong hua ren min gong he guo min fa",
+        "中华人民共和国民法",
+        "中华人民共和国民发"
+    ));
     assert_eq!(find_term(&packs, hint, 9), Some((4, "红苹果树".into())));
 }

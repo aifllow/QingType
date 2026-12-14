@@ -46,11 +46,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.16.0](https://github.com/aifllow/QingType/releases/download/v1.16.0/qingtype_1.16.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.16.0/qingtype_1.16.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.17.0](https://github.com/aifllow/QingType/releases/download/v1.17.0/qingtype_1.17.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.17.0/qingtype_1.17.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.16.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.16.0_amd64.deb
+   sha256sum -c qingtype_1.17.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.17.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
@@ -93,7 +93,7 @@
 
 多核电脑上，轻言用 Rust 同时查词和组句，连拼写建议也一起算。听写在独立进程里运行，更新词库时也能照常打字。
 
-一句话里，两种写法可能各对一半。1.16 会把它们放在一起，逐字看哪些值得换，哪些该留下。[2,000 条长句逐键回放](docs/verification.md)里，按一次空格就打对的从 894 条增至 **917 条**。另找 120 句没用过的日常消息，全拼和小鹤都多打对了同一句。两组均开启语境选词。
+「胸针上镶了一枚大珍珠」的 `xiang`，轻言以前选了「向」。1.17 会顺着读音再找一遍，哪怕原来的整句候选里没有「镶」，也有机会把它补回来。打开语境选词就能用。[2,000 条长句逐键回放](docs/verification.md)中，一次空格打对的从 917 条增至 **921 条**。另测 120 句新消息，两版打对的句数相同。
 
 [架构与源码](docs/architecture.md)　·　[性能和准确率](docs/verification.md)　·　[自己构建 .deb](docs/build.md)
 

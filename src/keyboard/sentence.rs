@@ -96,7 +96,7 @@ impl Sentences {
         raw: &str,
         hint: &str,
         choices: &mut Vec<Choice>,
-        uer: Option<&super::Model>,
+        uer: Option<(&super::Model, &mut super::Decoder)>,
     ) {
         let canonical = window(hint);
         let n = choices[0].text.chars().count();
@@ -175,8 +175,8 @@ impl Sentences {
                 break;
             }
         }
-        if let (Some(model), Some(index)) = (uer, review) {
-            model.review(choices, index, Some(self.margin), hint);
+        if let (Some((model, decoder)), Some(index)) = (uer, review) {
+            model.review(choices, index, Some(self.margin), hint, decoder);
         }
         // Alternate boundaries and restored digits require explicit selection.
         for choice in backups {

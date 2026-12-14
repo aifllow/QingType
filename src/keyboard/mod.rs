@@ -715,7 +715,13 @@ impl Composer {
                                 && let Some(alt) = best.choices.get(1)
                                 && alt.text.chars().count() == n
                             {
-                                model.review(&mut best.choices, 1, margin, &best.hint);
+                                model.review(
+                                    &mut best.choices,
+                                    1,
+                                    margin,
+                                    &best.hint,
+                                    &mut self.decoder,
+                                );
                             }
                         }
                         Ranking::Uer(model) if !agreed || !prefix.is_empty() => {
@@ -914,7 +920,10 @@ impl Composer {
                     &self.keys,
                     &self.learn_hint,
                     &mut self.choices,
-                    self.ranking.uer().filter(|_| review),
+                    self.ranking
+                        .uer()
+                        .filter(|_| review)
+                        .map(|model| (model, &mut self.decoder)),
                 );
             }
             return;

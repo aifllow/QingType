@@ -1,6 +1,8 @@
 use super::{Choice, protected, tail};
 use rmpv::{Value, ValueRef, decode::read_value_ref};
-use std::{cell::RefCell, collections::HashMap, fs, io::Read, os::unix::fs::FileExt, path::Path};
+use std::{
+    cell::RefCell, collections::HashMap, fs, io::Read, os::unix::fs::FileExt, path::Path, rc::Rc,
+};
 
 const D: usize = 256;
 const HEAD: usize = 64;
@@ -342,8 +344,10 @@ impl Layer {
     }
 }
 
+type Hidden = Rc<Vec<f32>>;
+
 pub(super) struct Model {
-    predictions: RefCell<HashMap<Vec<usize>, Vec<f32>>>,
+    predictions: RefCell<HashMap<Vec<usize>, Hidden>>,
     ids: HashMap<String, usize>,
     file: fs::File,
     offset: u64,
@@ -528,7 +532,7 @@ impl Model {
         choices: impl IntoIterator<Item = &'a Choice>,
         positions: &[usize],
         next: Option<&[usize]>,
-    ) -> Option<Vec<f32>> {
+    ) -> Option<(Vec<f32>, Hidden)> {
         let mut choices = choices.into_iter().peekable();
         let prefix = tail(prefix, 12);
         let origin = prefix.chars().count();
@@ -581,8 +585,8 @@ impl Model {
             indices.extend(positions.iter().map(|i| i + 1 + tokens.len()));
             if let Some(mut y) = self.predict(&joined, &indices, Some((tokens.len(), mask.len()))) {
                 let right = y.split_off(mask.len() * D);
-                predictions.insert(other, right);
-                predictions.insert(tokens.clone(), y);
+                predictions.insert(other, Rc::new(right));
+                predictions.insert(tokens.clone(), Rc::new(y));
             }
         }
         use std::collections::hash_map::Entry;
@@ -590,17 +594,21 @@ impl Model {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => {
                 let result = self.predict(e.key(), &mask, None)?;
-                e.insert(result)
+                e.insert(Rc::new(result))
             }
         };
         let mut result = Vec::with_capacity(choices.size_hint().0 * positions.len());
         for choice in choices {
             for (&p, row) in positions.iter().zip(y.as_chunks::<D>().0) {
-                let i = id(choice.text.chars().nth(p)?)?;
-                result.push(dot(&self.word(i)?, row) + self.bias[i]);
+                result.push(self.score_char(choice.text.chars().nth(p)?, row)?);
             }
         }
-        Some(result)
+        Some((result, y.clone()))
+    }
+
+    fn score_char(&self, ch: char, row: &[f32; D]) -> Option<f32> {
+        let &i = self.ids.get(ch.encode_utf8(&mut [0; 4]) as &str)?;
+        Some(dot(&self.word(i)?, row) + self.bias[i])
     }
 
     fn word(&self, i: usize) -> Option<[f32; D]> {
@@ -653,6 +661,7 @@ impl Model {
         target: usize,
         margin: Option<f32>,
         hint: &str,
+        decoder: &mut super::Decoder,
     ) {
         let (base, alt) = (&choices[0], &choices[target]);
         let Some(pos) = differences(base, alt, margin.is_some()) else {
@@ -662,15 +671,18 @@ impl Model {
         if margin < 0.3 && pos.len() > 2 {
             return;
         }
-        if let Some(pair) = self.logits("", [base, alt], &pos, None) {
+        if let Some((pair, hidden)) = self.logits("", [base, alt], &pos, None) {
             let predicted = super::contrast::generate(&base.text, &alt.text, &pos, &pair, margin);
             let original = predicted.as_ref().map(|_| base.text.clone());
             decide(choices, target, &pos, &pair, margin);
             if let (Some(text), Some(previous)) = (predicted, original)
                 && choices[0].text == previous
             {
-                super::contrast::choose(choices, text, hint);
+                super::contrast::choose(choices, text, hint, false);
             }
+            super::contrast::expand(choices, hint, &pos, &pair, decoder, |i, ch| {
+                self.score_char(ch, &hidden.as_chunks::<D>().0[i])
+            });
         }
     }
 
@@ -758,7 +770,7 @@ impl Model {
             } else {
                 None
             };
-            let Some(logits) = self.logits(prefix, group, positions, next) else {
+            let Some((logits, _)) = self.logits(prefix, group, positions, next) else {
                 continue;
             };
             let scores: Vec<_> = logits.chunks_exact(positions.len()).map(mean).collect();

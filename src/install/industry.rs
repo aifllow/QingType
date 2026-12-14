@@ -441,6 +441,51 @@ pub(crate) fn embedded(hint: &str, n: usize) -> Option<(usize, String)> {
     find_term(&cache.words, hint, n)
 }
 
+pub(crate) fn loses_match(hint: &str, base: &str, next: &str) -> bool {
+    let mut cache = CACHE.lock().unwrap();
+    cache.update();
+    loses(&cache.words, hint, base, next)
+}
+
+fn loses(packs: &Packs, hint: &str, base: &str, next: &str) -> bool {
+    if packs.is_empty() {
+        return false;
+    }
+    let sounds: Vec<_> = hint.split_whitespace().collect();
+    let chars: Vec<_> = base.chars().zip(next.chars()).collect();
+    if chars.len() != sounds.len() {
+        return true;
+    }
+    let mut code = String::with_capacity(hint.len());
+    for (start, _) in sounds.iter().enumerate() {
+        code.clear();
+        for (i, sound) in sounds[start..].iter().enumerate() {
+            code.push_str(sound);
+            if i < 2 {
+                continue;
+            }
+            let span = &chars[start..=start + i];
+            if span.iter().all(|(a, b)| a == b) {
+                continue;
+            }
+            if packs
+                .values()
+                .filter_map(|p| p.get(&code))
+                .any(|(word, _)| {
+                    word.chars().count() == span.len()
+                        && span
+                            .iter()
+                            .zip(word.chars())
+                            .any(|(&(a, b), t)| a == t && b != t)
+                })
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn find_term(packs: &Packs, hint: &str, n: usize) -> Option<(usize, String)> {
     if packs.is_empty() {
         return None;

@@ -8,11 +8,11 @@ static MODEL: LazyLock<Option<Block>> =
     LazyLock::new(|| serde_json::from_slice(include_bytes!("../../assets/contrast.json")).ok());
 
 fn allowed(i: usize, pos: &[usize], old: f32, new: f32) -> bool {
-    old <= 2.
-        && new >= 4.
-        && new - old >= 4.
-        && (i == 0 || pos[i - 1] + 1 != pos[i])
-        && pos.get(i + 1) != Some(&(pos[i] + 1))
+    old <= 2. && new >= 4. && new - old >= 4. && isolated(i, pos)
+}
+
+fn isolated(i: usize, pos: &[usize]) -> bool {
+    (i == 0 || pos[i - 1] + 1 != pos[i]) && pos.get(i + 1) != Some(&(pos[i] + 1))
 }
 
 pub(super) fn generate(
@@ -46,37 +46,111 @@ pub(super) fn generate(
     .then_some(result)
 }
 
-fn loses_term(base: &str, next: &str, start: usize, term: &str) -> bool {
-    base.chars()
-        .zip(next.chars())
-        .skip(start)
-        .zip(term.chars())
-        .any(|((a, b), t)| a == t && b != t)
+pub(super) fn expand(
+    choices: &mut Vec<Choice>,
+    hint: &str,
+    pos: &[usize],
+    pair: &[f32],
+    decoder: &mut super::Decoder,
+    score: impl Fn(usize, char) -> Option<f32>,
+) {
+    let base = &choices[0].text;
+    if hint.split_whitespace().count() != base.chars().count() {
+        return;
+    }
+    let mut next = None;
+    let mut novel = false;
+    let mut certain = true;
+    for (i, &j) in pos.iter().enumerate() {
+        if !isolated(i, pos) || pair[i].min(pair[i + pos.len()]) > 2. {
+            continue;
+        }
+        let Some(old) = base.chars().nth(j).and_then(|c| score(i, c)) else {
+            continue;
+        };
+        if old > 2. {
+            continue;
+        }
+        let Some(sound) = hint.split_whitespace().nth(j) else {
+            continue;
+        };
+        let Some(syllable) = decoder.lookup(sound, super::Mode::Full, 36, true) else {
+            continue;
+        };
+        if syllable.hint != sound {
+            continue;
+        }
+        let mut best = ("", f32::NEG_INFINITY);
+        let mut second = old;
+        for c in &syllable.choices {
+            if c.text.len() != 3 || !super::han(&c.text) || best.0 == c.text {
+                continue;
+            }
+            let Some(v) = score(i, c.text.chars().next().unwrap()) else {
+                continue;
+            };
+            if v > best.1 {
+                second = second.max(best.1);
+                best = (&c.text, v);
+            } else {
+                second = second.max(v);
+            }
+        }
+        let prior = pair[i].max(pair[i + pos.len()]);
+        if best.1 < prior {
+            continue;
+        }
+        let extra = best.1 > prior;
+        if extra {
+            second = second.max(prior);
+        }
+        let floor = if extra { 7. } else { 5. };
+        if best.1 >= floor && best.1 - second >= 3. {
+            next.get_or_insert_with(|| base.clone())
+                .replace_range(3 * j..3 * j + 3, best.0);
+            novel |= extra;
+            certain &= best.1 >= 7.;
+        }
+    }
+    if let Some(text) = next
+        && super::preserves_markers(base, &text)
+        && !super::sentence::drops_phrase(base, &text)
+    {
+        choose(choices, text, hint, novel && certain);
+    }
 }
 
-pub(super) fn choose(choices: &mut Vec<Choice>, text: String, hint: &str) {
+pub(super) fn choose(choices: &mut Vec<Choice>, text: String, hint: &str, promote_new: bool) {
     let mode = choices[0].mode;
-    if let Some(k) = choices.iter().position(|c| c.text == text) {
-        let c = &choices[k];
-        if k < PAGE
-            && c.mode == mode
+    let valid = |c: &Choice| {
+        c.mode == mode
             && !c.alternate_split
             && !c.shared
             && c.contextual.is_empty()
             && c.corrected.is_empty()
             && !matches!(c.span, Span::Native(_))
-        {
-            if let Some((start, term)) =
-                crate::install::industry::embedded(hint, text.chars().count())
-                && loses_term(&choices[0].text, &text, start, &term)
-            {
-                return;
-            }
-            choices.swap(0, k);
+    };
+    let k = if let Some(k) = choices.iter().position(|c| c.text == text) {
+        if !valid(&choices[k]) {
+            return;
         }
+        k
     } else if choices.len() > PAGE {
         choices.insert(PAGE, Choice::new(text, mode));
+        PAGE
+    } else {
+        return;
+    };
+    if k >= PAGE && (!promote_new || !valid(&choices[PAGE - 1])) {
+        return;
     }
+    if crate::install::industry::loses_match(hint, &choices[0].text, &choices[k].text) {
+        return;
+    }
+    if k >= PAGE {
+        choices.swap(PAGE - 1, k);
+    }
+    choices.swap(0, k.min(PAGE - 1));
 }
 
 #[cfg(test)]
@@ -107,11 +181,46 @@ mod tests {
     }
 
     #[test]
-    fn protects_partially_matched_domain_terms() {
-        let base = "学习灰合测试方法";
-        assert!(loses_term(base, "学习灰合测式方法", 2, "灰盒测试"));
-        assert!(!loses_term(base, "学习灰盒测试方法", 2, "灰盒测试"));
-        assert!(!loses_term(base, "复习灰合测试方法", 2, "灰盒测试"));
+    fn expands_beyond_both_paths_only_with_the_matching_syllable_and_a_clear_lead() {
+        let mut decoder = super::super::Decoder::new().unwrap();
+        let original = "我在地铁口灯你回家吧";
+        let mut options = [original, "我在地铁口登你回家吧", "我在", "我", "地铁", "地"]
+            .map(|s| Choice::new(s.into(), Mode::Full))
+            .to_vec();
+        let hint = "wo zai di tie kou deng ni hui jia ba";
+        let test = |options: &mut Vec<Choice>,
+                    decoder: &mut super::super::Decoder,
+                    sounds: &str,
+                    other| {
+            expand(options, sounds, &[5], &[-1., 1.], decoder, |_, c| {
+                Some(match c {
+                    '等' => 8.,
+                    '灯' => -1.,
+                    '登' => 1.,
+                    '凳' => other,
+                    '坐' => 18.,
+                    _ => 0.,
+                })
+            });
+        };
+        test(&mut options, &mut decoder, "deng", 1.);
+        assert_eq!(options[0].text, original);
+        test(&mut options, &mut decoder, hint, 6.);
+        assert_eq!(options[0].text, original);
+        for outside in [7.9, 9.] {
+            expand(
+                &mut options,
+                hint,
+                &[5],
+                &[-1., outside],
+                &mut decoder,
+                |_, c| Some(if c == '等' { 8. } else { -1. }),
+            );
+            assert_eq!(options[0].text, original);
+        }
+        test(&mut options, &mut decoder, hint, 1.);
+        assert_eq!(options[0].text, "我在地铁口等你回家吧");
+        assert!(options[..PAGE].iter().any(|c| c.text == original));
     }
 
     #[test]
@@ -121,12 +230,12 @@ mod tests {
             .collect();
         choices[1].alternate_split = true;
         for text in ["1", "5", "6", "6"] {
-            choose(&mut choices, text.to_owned(), "");
+            choose(&mut choices, text.to_owned(), "yi", false);
         }
         assert_eq!(choices.len(), PAGE + 2);
         assert_eq!(choices[0].text, "0");
         assert_eq!(choices[PAGE].text, "6");
-        choose(&mut choices, "2".to_owned(), "");
+        choose(&mut choices, "2".to_owned(), "yi", false);
         assert_eq!(choices[0].text, "2");
         assert_eq!(choices[2].text, "0");
     }

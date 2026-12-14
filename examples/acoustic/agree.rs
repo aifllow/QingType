@@ -1,7 +1,9 @@
 use super::{BufRead, BufReader, Counts, File, Instant, LazyLock, Path, Result, Write, io};
 use qingyan::text::{protected_english, sensitive};
 use regex::Regex;
-use similar::{Algorithm, capture_diff_slices, get_diff_ratio};
+use similar::{Algorithm, DiffTag, capture_diff_slices, get_diff_ratio};
+
+const NEGATIONS: &[&str] = &["nothing", "nobody", "nowhere", "neither", "nor"];
 
 type Pick = (String, u32, u32, f32);
 type Trace = (
@@ -44,6 +46,18 @@ fn slot<'a>(path: &'a [Pick], left: Option<&str>, right: Option<&str>) -> Option
     found
 }
 
+fn gaps<'a>(tokens: &[&str], path: &'a [Pick]) -> Vec<Option<&'a [Pick]>> {
+    let labels: Vec<_> = path.iter().map(|p| p.0.as_str()).collect();
+    let mut gaps = vec![None; tokens.len()];
+    for op in capture_diff_slices(Algorithm::Myers, tokens, &labels) {
+        let (tag, text, audio) = op.as_tag_tuple();
+        if tag == DiffTag::Replace && text.len() == 1 && audio.len() == 1 {
+            gaps[text.start] = Some(&path[audio]);
+        }
+    }
+    gaps
+}
+
 fn proposal(a: &[Pick], b: &[Pick], counts: &Counts) -> Option<(f32, String)> {
     if a.len() != b.len() {
         return None;
@@ -55,7 +69,7 @@ fn proposal(a: &[Pick], b: &[Pick], counts: &Counts) -> Option<(f32, String)> {
             || !(2..=32).contains(&word.len())
             || !word.bytes().all(|b| b.is_ascii_lowercase())
             || !counts.lower.contains(word)
-            || protected_english(word, &["nothing", "nor"])
+            || protected_english(word, NEGATIONS)
             || words.contains(&word.as_str())
         {
             return None;
@@ -63,10 +77,10 @@ fn proposal(a: &[Pick], b: &[Pick], counts: &Counts) -> Option<(f32, String)> {
         confidence = confidence.min(*p).min(*q);
         words.push(word.as_str());
     }
-    (confidence >= 0.55).then(|| (confidence, words.join(" ")))
+    Some((confidence, words.join(" ")))
 }
 
-fn reconcile(text: &mut String, tracks: [&[Pick]; 2], counts: &Counts) {
+fn reconcile(text: &mut String, tracks: [&[Pick]; 2], counts: &Counts, align: bool) {
     static UNITS: LazyLock<Regex> = LazyLock::new(|| Regex::new("[㐀-鿿0-9]|[a-zA-Z]+").unwrap());
     if text.len() > 2048
         || text.contains(['@', '/', '`', '_', '#', '+', '-', '.', '\\', '\''])
@@ -77,60 +91,75 @@ fn reconcile(text: &mut String, tracks: [&[Pick]; 2], counts: &Counts) {
     }
     let tokens: Vec<_> = UNITS.find_iter(text).collect();
     let word = |i| tokens.get(i).map(|m: &regex::Match| m.as_str());
-    let mut best = None;
-    for (i, token) in tokens.iter().enumerate() {
-        let old = token.as_str();
-        if !(3..=32).contains(&old.len())
-            || !old.bytes().all(|b| b.is_ascii_lowercase())
-            || protected_english(old, &["nothing", "nor"])
-            || counts.dictionary.contains(old)
-            || counts.terms.contains(old)
-            || tokens
-                .iter()
-                .filter(|m| m.as_str().eq_ignore_ascii_case(old))
-                .count()
-                != 1
-        {
-            continue;
+    let choose = |global: bool| {
+        let aligned = global.then(|| {
+            let labels: Vec<_> = tokens.iter().map(|m| m.as_str()).collect();
+            tracks.map(|path| gaps(&labels, path))
+        });
+        let mut best = None;
+        for (i, token) in tokens.iter().enumerate() {
+            let old = token.as_str();
+            if !(3..=32).contains(&old.len())
+                || !old.bytes().all(|b| b.is_ascii_lowercase())
+                || protected_english(old, NEGATIONS)
+                || counts.dictionary.contains(old)
+                || counts.terms.contains(old)
+                || tokens
+                    .iter()
+                    .filter(|m| m.as_str().eq_ignore_ascii_case(old))
+                    .count()
+                    != 1
+            {
+                continue;
+            }
+            let left = i.checked_sub(1).and_then(word);
+            let right = word(i + 1);
+            if [left, right].into_iter().flatten().any(|w| {
+                w.as_bytes()[0].is_ascii_digit()
+                    || matches!(w, "不" | "没" | "别" | "无" | "未" | "勿")
+            }) {
+                continue;
+            }
+            if left.is_some()
+                && right.is_some()
+                && tokens
+                    .windows(3)
+                    .filter(|t| Some(t[0].as_str()) == left && Some(t[2].as_str()) == right)
+                    .count()
+                    != 1
+            {
+                continue;
+            }
+            let pair = match &aligned {
+                Some([a, b]) => [a[i], b[i]],
+                None => tracks.map(|t| slot(t, left, right)),
+            };
+            let [Some(a), Some(b)] = pair else {
+                continue;
+            };
+            let Some((confidence, new)) = proposal(a, b, counts) else {
+                continue;
+            };
+            let diff = capture_diff_slices(Algorithm::Myers, old.as_bytes(), new.as_bytes());
+            let (floor, similarity) = if global { (0.40, 0.45) } else { (0.55, 0.50) };
+            if confidence >= floor
+                && get_diff_ratio(&diff, old.len(), new.len()) >= similarity
+                && best
+                    .as_ref()
+                    .is_none_or(|(score, _, _)| confidence > *score)
+            {
+                best = Some((confidence, token.range(), new));
+            }
         }
-        let left = i.checked_sub(1).and_then(word);
-        let right = word(i + 1);
-        if [left, right].into_iter().flatten().any(|w| {
-            w.as_bytes()[0].is_ascii_digit() || matches!(w, "不" | "没" | "别" | "无" | "未" | "勿")
-        }) {
-            continue;
-        }
-        if left.is_some()
-            && right.is_some()
-            && tokens
-                .windows(3)
-                .filter(|t| Some(t[0].as_str()) == left && Some(t[2].as_str()) == right)
-                .count()
-                != 1
-        {
-            continue;
-        }
-        let [Some(a), Some(b)] = tracks.map(|t| slot(t, left, right)) else {
-            continue;
-        };
-        let Some((confidence, new)) = proposal(a, b, counts) else {
-            continue;
-        };
-        let diff = capture_diff_slices(Algorithm::Myers, old.as_bytes(), new.as_bytes());
-        if get_diff_ratio(&diff, old.len(), new.len()) >= 0.5
-            && best
-                .as_ref()
-                .is_none_or(|(score, _, _)| confidence > *score)
-        {
-            best = Some((confidence, token.range(), new));
-        }
-    }
-    if let Some((_, range, new)) = best {
-        text.replace_range(range, &new)
+        best
+    };
+    if let Some((_, range, new)) = choose(false).or_else(|| if align { choose(true) } else { None })
+    {
+        text.replace_range(range, &new);
     }
 }
 
-pub(crate) fn run(words: &Path, frames: &Path) -> Result<()> {
+pub(crate) fn run(words: &Path, frames: &Path, align: bool) -> Result<()> {
     let counts = Counts::load(Path::new("-"), false)?;
     let mut words = BufReader::new(File::open(words)?);
     let mut frames = BufReader::new(File::open(frames)?);
@@ -141,7 +170,7 @@ pub(crate) fn run(words: &Path, frames: &Path) -> Result<()> {
         let a = read(&mut words, &id)?;
         let b = read(&mut frames, &id)?;
         let start = Instant::now();
-        reconcile(&mut text, [&a, &b], &counts);
+        reconcile(&mut text, [&a, &b], &counts, align);
         times.push(start.elapsed().as_micros());
         serde_json::to_writer(&mut out, &(id, text))?;
         writeln!(out)?;
@@ -171,7 +200,7 @@ mod tests {
         let a = picks("去 meeting 吧");
         let scored = |s: &str, b: &[Pick]| {
             let mut t = s.to_owned();
-            reconcile(&mut t, [&a, b], &counts);
+            reconcile(&mut t, [&a, b], &counts, false);
             t
         };
         let input = "去 meing 吧。";
@@ -207,7 +236,7 @@ mod tests {
         let input = "都 fullyfunctional 了。";
         let mut text = input.to_owned();
         let good = picks("都 fully functional 了");
-        reconcile(&mut text, [&good, &good], &counts);
+        reconcile(&mut text, [&good, &good], &counts, false);
         assert_eq!(text, "都 fully functional 了。");
         for (src, path) in [
             ("都 notfunctional 了。", "都 not functional 了"),
@@ -218,9 +247,53 @@ mod tests {
         ] {
             let mut t = src.to_owned();
             let candidates = picks(path);
-            reconcile(&mut t, [&candidates, &candidates], &counts);
+            reconcile(&mut t, [&candidates, &candidates], &counts, false);
             assert_eq!(t, src);
         }
+    }
+
+    #[test]
+    fn matching_spans_survive_repeated_context_but_never_consume_adjacent_hanzi() {
+        let tokens = ["去", "meing", "吧", "去", "上", "班", "吧"];
+        let path = picks("去 meeting 吧 去 上 班 吧");
+        let split = picks("去 meet them 吧 去 上 班 吧");
+        assert!(gaps(&tokens, &split)[1].is_none());
+        assert_eq!(gaps(&tokens, &path)[1], Some(&path[1..2]));
+        assert!(gaps(&tokens, &picks("去 meeting 吗 去 上 班 吧"))[1].is_none());
+        let mut counts = Counts::default();
+        counts.lower.insert("meeting".into());
+        let input = "去 meing 吧去上班吧。";
+        let mut text = input.to_string();
+        reconcile(&mut text, [&path, &path], &counts, true);
+        assert_eq!(text, "去 meeting 吧去上班吧。");
+        for bad in [
+            picks("去 meet 吧 去 上 班 吧"),
+            picks("去 meeting 吗 去 上 班 吧"),
+        ] {
+            let mut text = input.to_string();
+            reconcile(&mut text, [&path, &bad], &counts, true);
+            assert_eq!(text, input);
+        }
+    }
+
+    #[test]
+    fn fallback_cannot_displace_an_accepted_word_or_insert_a_negation() {
+        let mut counts = Counts::default();
+        counts
+            .lower
+            .extend(["maybe", "meeting", "nobody"].map(String::from));
+        let mut path = picks("去 meeting 吧 maybe 了");
+        path[1].3 = 0.46;
+        let mut text = "去 meing 吧 mabe 了".to_owned();
+        reconcile(&mut text, [&path, &path], &counts, true);
+        assert_eq!(text, "去 meing 吧 maybe 了");
+        let mut text = "去 meing 吧".to_owned();
+        reconcile(&mut text, [&path[..3], &path[..3]], &counts, true);
+        assert_eq!(text, "去 meeting 吧");
+        path[1].0 = "nobody".into();
+        let mut text = "去 nobdy 吧".to_owned();
+        reconcile(&mut text, [&path[..3], &path[..3]], &counts, true);
+        assert_eq!(text, "去 nobdy 吧");
     }
 
     #[test]

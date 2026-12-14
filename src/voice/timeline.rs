@@ -148,6 +148,47 @@ fn expand<'a>(base: &Track, i: usize, alt: &Track, live: &'a Track) -> Option<&'
     .then_some(w)
 }
 
+// CTC may emit a piece twice even when the streaming decoder misses the word.
+fn collapse(old: &Stamp, alt: &Track) -> Option<&'static str> {
+    let raw = old.0.as_str();
+    if raw.len() < 6
+        || old.2 <= old.1
+        || terms::established(raw)
+        || lexicon::current().lookup(raw).is_some()
+    {
+        return None;
+    }
+    let second = alt.at(old.1, 60)?;
+    if second.2.abs_diff(old.2) > 120 {
+        return None;
+    }
+    let mut found = None;
+    for n in 2..=10.min(raw.len() / 2) {
+        for j in n..=raw.len() - n {
+            let (left, right) = raw.split_at(j);
+            if !left.ends_with(&right[..n]) {
+                continue;
+            }
+            let reduced = format!("{left}{}", &right[n..]);
+            let Some(word) = terms::ENGLISH.words.stored_key(&reduced) else {
+                continue;
+            };
+            if word.len() < 4
+                || terms::ENGLISH.names.contains(word)
+                || matches!(word, "nothing" | "nobody" | "nowhere" | "neither")
+                || (second.0 != word && second.0 != raw)
+                || word.len() == n
+                || (second.0 != word && n == 2 && word.len() < 8)
+                || found.is_some_and(|prev| prev != word)
+            {
+                return None;
+            }
+            found = Some(word);
+        }
+    }
+    found
+}
+
 fn missing(left: &Stamp, right: &Stamp, alt: &Track, live: &Track) -> Option<&'static str> {
     if right.1.saturating_sub(left.2) < 360
         || [left, right]
@@ -213,7 +254,7 @@ pub(super) fn restore(text: &mut String, tracks: &[Track], reserved: &[&str]) {
         {
             continue;
         }
-        if let Some(new) = expand(base, i, alt, live)
+        if let Some(new) = expand(base, i, alt, live).or_else(|| collapse(word, alt))
             && (raw == word.0 || raw.as_bytes()[0].eq_ignore_ascii_case(&new.as_bytes()[0]))
             && !terms::protected_english(&word.0, reserved)
             && !terms::protected_english(new, reserved)
@@ -248,6 +289,37 @@ mod tests {
         let mut text = s.to_owned();
         restore(&mut text, tracks, reserved);
         text
+    }
+
+    #[test]
+    fn resolves_repeated_pieces_inside_a_word_only_on_the_same_clock() {
+        let entire = track("sorry|sorry", &[80, 200]);
+        assert_eq!(collapse(&entire.0[0], &track("sorry", &[80])), None);
+        let mut tracks = [
+            track("room|om|mate", &[100, 220, 340]),
+            track("room|om|mate", &[100, 220, 340]),
+            track("的", &[350]),
+        ];
+        assert_eq!(result("roomommate", &tracks, &[]), "roommate");
+        assert_eq!(
+            result("roomommate", &tracks, &["my roomommate"]),
+            "roomommate"
+        );
+        assert_eq!(result("roomommate.rs", &tracks, &[]), "roomommate.rs");
+        tracks[1] = track("room|om|mate", &[100, 220, 700]);
+        assert_eq!(result("roomommate", &tracks, &[]), "roomommate");
+        for word in [
+            "cocoa",
+            "banana",
+            "minining",
+            "bookkeeper",
+            "canalcanal",
+            "islandisland",
+        ] {
+            let pieces = format!("{}|{}", &word[..3], &word[3..]);
+            let t = track(&pieces, &[100, 250]);
+            assert_eq!(collapse(&t.0[0], &t), None);
+        }
     }
 
     #[test]
