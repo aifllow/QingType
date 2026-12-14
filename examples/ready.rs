@@ -19,7 +19,7 @@ use std::{
 };
 
 const USAGE: &str = "ready --check
-ready [--full] [--context 语境模型目录] [--spelling 拼写索引.json] [--packs 行业词库目录] [--details] 样本.tsv
+ready [--full] [--context 语境模型目录 [--long-review]] [--spelling 拼写索引.json] [--packs 行业词库目录] [--details] 样本.tsv
 样本每行「拼音按键<Tab>目标文本」。默认小鹤优先，--full 全拼优先，均自动识别另一种拼法。
 仅加载指定的语境模型和行业包，不读取个人资料。--details 将逐句结果写到标准错误。";
 
@@ -86,6 +86,7 @@ fn main() -> Result {
         match arg.to_str() {
             Some("--full") => prefs.mode = "full".into(),
             Some("--details") => details = true,
+            Some("--long-review") => prefs.long_review = true,
             Some("--context") if !prefs.semantic => {
                 let dir = PathBuf::from(args.next().ok_or(USAGE)?).canonicalize()?;
                 fs::create_dir(config::runtime())?;
@@ -111,6 +112,9 @@ fn main() -> Result {
             _ if file.is_none() => file = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
         }
+    }
+    if prefs.long_review && !prefs.semantic {
+        return Err("长句复核需要 --context".into());
     }
     evaluate(&file.ok_or(USAGE)?, prefs, details).map(|_| ())
 }
@@ -228,14 +232,18 @@ fn evaluate(path: &Path, prefs: Settings, details: bool) -> Result<(usize, usize
     quality::load_lexicon()?;
     let start = Instant::now();
     let mut c = Composer::new(prefs)?;
+    if c.prefs.long_review && c.semantic_model() != Some("UER") {
+        return Err("长句复核需要 UER 语境模型".into());
+    }
     if c.prefs.semantic && !c.semantic_ready() {
         return Err("指定的语境模型未能加载".into());
     }
     println!(
-        "版本 {}　优先 {}　语境模型 {}　启动 {:.3} ms",
+        "版本 {}　优先 {}　语境模型 {}　长句复核 {}　启动 {:.3} ms",
         env!("CARGO_PKG_VERSION"),
         c.prefs.mode,
         quality::context_model(&c)?,
+        if c.prefs.long_review { "开" } else { "关" },
         start.elapsed().as_secs_f64() * 1e3
     );
     c.edit("n");

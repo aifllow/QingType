@@ -1,4 +1,5 @@
 mod fit;
+mod graph;
 mod prepare;
 mod student;
 use qingyan::convert;
@@ -30,8 +31,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let corpus = convert::simplified(&corpus).ok_or("缺少 OpenCC")?;
             prepare::phrases(Path::new(dict), &corpus, &fs::read_to_string(exclude)?)?;
         }
+        [cmd, dir] if cmd == "graph" => graph::run(Path::new(dir))?,
         [cmd] if cmd == "decode" => decode()?,
-        _ => return Err("用法　train prepare 词表目录 排除摘要 | decode | fit 样本 词表目录 教师标注 输出目录 | evaluate 样本 模型".into()),
+        _ => return Err("用法　train prepare 词表目录 排除摘要 | graph 词表目录 | decode | fit 样本 词表目录 教师标注 输出目录 | evaluate 样本 模型".into()),
     }
     Ok(())
 }

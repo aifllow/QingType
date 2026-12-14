@@ -86,7 +86,8 @@ impl Sentences {
     }
 
     fn worker(nbest: u32) -> Option<SyncSender<Job>> {
-        let (jobs, queue) = sync_channel::<Job>(1);
+        // A clear and the next prediction can arrive together.
+        let (jobs, queue) = sync_channel::<Job>(2);
         let (ready, started) = sync_channel(0);
         std::thread::Builder::new()
             .name("sentence".into())
@@ -123,7 +124,9 @@ impl Sentences {
 
     // Each request owns its reply channel. A dropped receiver discards a stale result.
     pub fn prefetch(&mut self, keys: &str) {
-        self.request(keys, false);
+        if self.parallel() && !self.pending(keys) {
+            self.request(keys, false);
+        }
     }
 
     fn request(&mut self, keys: &str, required: bool) {
@@ -139,7 +142,11 @@ impl Sentences {
         }
     }
 
-    pub fn pending(&self, keys: &str) -> bool {
+    pub(super) fn parallel(&self) -> bool {
+        matches!(self.engine, Engine::Worker(_))
+    }
+
+    fn pending(&self, keys: &str) -> bool {
         self.pending.as_ref().is_some_and(|(code, _)| code == keys)
     }
 

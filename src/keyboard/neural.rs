@@ -312,31 +312,7 @@ impl Norm {
 unsafe fn quantized_gelu(a: std::arch::x86_64::__m256, q: f32) -> std::arch::x86_64::__m256i {
     use std::arch::x86_64::*;
     let scale = _mm256_set1_ps;
-    // (1+tanh(t))/2 = 1/(1+exp(-2t)). Evaluate exp(z) as
-    // 2^n times a sixth-degree Taylor polynomial on [-ln(2)/2, ln(2)/2].
-    let z = _mm256_mul_ps(
-        _mm256_mul_ps(scale(-1.5957692), a),
-        _mm256_add_ps(
-            scale(1.),
-            _mm256_mul_ps(_mm256_mul_ps(scale(0.044715), a), a),
-        ),
-    );
-    let z = _mm256_min_ps(_mm256_max_ps(z, scale(-32.)), scale(32.));
-    let n = _mm256_cvtps_epi32(_mm256_mul_ps(z, scale(std::f32::consts::LOG2_E)));
-    let nf = _mm256_cvtepi32_ps(n);
-    let r = _mm256_sub_ps(
-        _mm256_sub_ps(z, _mm256_mul_ps(nf, scale(0.693_359_4))),
-        _mm256_mul_ps(nf, scale(-0.00021219444)),
-    );
-    let mut p = scale(1. / 720.);
-    for c in [1. / 120., 1. / 24., 1. / 6., 0.5, 1., 1.] {
-        p = _mm256_add_ps(_mm256_mul_ps(p, r), scale(c));
-    }
-    let two_n = _mm256_castsi256_ps(_mm256_slli_epi32::<23>(_mm256_add_epi32(
-        n,
-        _mm256_set1_epi32(127),
-    )));
-    let y = _mm256_div_ps(a, _mm256_add_ps(scale(1.), _mm256_mul_ps(p, two_n)));
+    let y = super::semantic::gelu8(a);
 
     // Recompute near byte boundaries with the original scalar tanh.
     // The guard is measured in output bytes, after scaling.

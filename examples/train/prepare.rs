@@ -4,6 +4,14 @@ use std::{
     path::Path,
 };
 
+pub(super) fn pinyin(sound: &str) -> String {
+    let sound = sound.replace(['ü', 'ǖ', 'ǘ', 'ǚ', 'ǜ'], "v");
+    glib::normalize(sound, glib::NormalizeMode::Default)
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || *c == ' ')
+        .collect()
+}
+
 pub fn phrases(root: &Path, corpus: &str, blocked: &str) -> std::io::Result<()> {
     let mut readings: HashMap<String, (u32, String)> = HashMap::new();
     for file in ["zi", "jichu"] {
@@ -22,11 +30,7 @@ pub fn phrases(root: &Path, corpus: &str, blocked: &str) -> std::io::Result<()> 
                 continue;
             }
             if weight > readings.get(word).map_or(0, |(freq, _)| *freq) {
-                let sound = sound.replace(['ü', 'ǖ', 'ǘ', 'ǚ', 'ǜ'], "v");
-                let key = glib::normalize(sound, glib::NormalizeMode::Default)
-                    .chars()
-                    .filter(|c| c.is_ascii_lowercase() || *c == ' ')
-                    .collect::<String>();
+                let key = pinyin(sound);
                 if key.split_whitespace().count() == word.len() / 3 {
                     readings.insert(word.to_owned(), (weight, key));
                 }

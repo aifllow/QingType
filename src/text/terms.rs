@@ -26,8 +26,8 @@ pub(crate) static ENGLISH: LazyLock<English> = LazyLock::new(|| {
         }
     }
     dict.acronyms.index();
-    dict.names.index();
-    dict.words.index();
+    dict.names.index_sorted();
+    dict.words.index_sorted();
     dict
 });
 

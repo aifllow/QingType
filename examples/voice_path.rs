@@ -3,6 +3,8 @@ use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
 const MAX: usize = 112 + 80;
+const CHANNELS: usize = 512;
+const MAX_FRAMES: usize = 384;
 const FEATURES: usize = 110;
 const WIDTH: usize = 32;
 const HEAD: usize = WIDTH / 2;
@@ -10,9 +12,12 @@ const HEAD: usize = WIDTH / 2;
 #[derive(Deserialize)]
 struct Arc(String, u32, u32, Vec<f32>);
 
+fn distance(gap: u32) -> usize {
+    [3, 8, 19].partition_point(|&n| n < gap)
+}
+
 impl Arc {
     fn relation(&self, other: &Self) -> usize {
-        let distance = |gap| [3, 8, 19].partition_point(|&n| n < gap);
         let bucket = if self.1 > other.2 {
             3 + distance(self.1 - other.2)
         } else if other.1 > self.2 {
@@ -38,7 +43,10 @@ fn dot(x: &[f32], y: &[f32]) -> f32 {
 
 impl Linear {
     fn fits(&self, n: usize, m: usize) -> bool {
-        self.bias.len() == m && self.weight.len() == m && self.weight.iter().all(|w| w.len() == n)
+        self.bias.len() == m
+            && self.weight.len() == m
+            && self.weight.iter().all(|w| w.len() == n && finite(w))
+            && finite(&self.bias)
     }
 
     fn apply<const M: usize>(&self, x: &[f32]) -> [f32; M] {
@@ -54,6 +62,10 @@ struct Norm {
 
 type Row = [f32; WIDTH];
 
+fn finite(xs: &[f32]) -> bool {
+    xs.iter().all(|v| v.is_finite())
+}
+
 impl Norm {
     fn residual(&self, x: Row, y: Row) -> Row {
         let z: Row = std::array::from_fn(|i| x[i] + y[i]);
@@ -66,6 +78,21 @@ impl Norm {
 
 #[derive(Deserialize)]
 struct Model {
+    #[serde(flatten)]
+    words: Encoder,
+    readout: Linear,
+    acoustic: Option<Acoustic>,
+}
+
+#[derive(Deserialize)]
+struct Acoustic {
+    #[serde(flatten)]
+    frames: Encoder,
+    fusion: Linear,
+}
+
+#[derive(Deserialize)]
+struct Encoder {
     mean: Vec<f32>,
     std: Vec<f32>,
     input: Linear,
@@ -76,7 +103,6 @@ struct Model {
     up: Linear,
     down: Linear,
     last: Norm,
-    readout: Linear,
 }
 
 fn sigmoid(x: f32) -> f32 {
@@ -87,45 +113,41 @@ fn silu(x: f32) -> f32 {
     x * sigmoid(x)
 }
 
-impl Model {
-    fn valid(&self) -> bool {
-        self.mean.len() == FEATURES
-            && self.std.len() == FEATURES
-            && self.std.iter().all(|&x| x > 0.)
-            && self.input.fits(FEATURES, WIDTH)
+impl Encoder {
+    fn valid(&self, dim: usize) -> bool {
+        self.mean.len() == dim
+            && finite(&self.mean)
+            && self.time.iter().all(|b| finite(b))
+            && [&self.norm, &self.last]
+                .iter()
+                .all(|n| finite(&n.weight) && finite(&n.bias))
+            && self.std.len() == dim
+            && self.std.iter().all(|&x| x.is_finite() && x > 0.)
+            && self.input.fits(dim, WIDTH)
             && self.qkv.fits(WIDTH, WIDTH * 3)
             && self.out.fits(WIDTH, WIDTH)
             && self.up.fits(WIDTH, WIDTH * 2)
             && self.down.fits(WIDTH * 2, WIDTH)
-            && self.readout.fits(WIDTH, 1)
     }
 
-    fn scores(&self, arcs: &[Arc]) -> Vec<f32> {
-        let x: Vec<Row> = arcs
-            .iter()
-            .map(|arc| {
-                let z: [f32; FEATURES] = std::array::from_fn(|i| {
-                    ((arc.3[i] - self.mean[i]) / self.std[i]).clamp(-5., 5.)
-                });
-                self.input.apply::<WIDTH>(&z).map(silu)
-            })
-            .collect();
+    fn project<const N: usize>(&self, features: &[f32]) -> Row {
+        let z: [f32; N] =
+            std::array::from_fn(|i| ((features[i] - self.mean[i]) / self.std[i]).clamp(-5., 5.));
+        self.input.apply(&z)
+    }
+
+    fn encode(&self, x: &[Row], relation: impl Fn(usize, usize) -> usize) -> Vec<Row> {
+        let mut logits = vec![0.; x.len()];
         let qkv: Vec<[f32; WIDTH * 3]> = x.iter().map(|z| self.qkv.apply(z)).collect();
-        (0..arcs.len())
+        (0..x.len())
             .map(|i| {
                 let mut context = [0.; WIDTH];
-                let mut logits = [0.; MAX];
-                let logits = &mut logits[..arcs.len()];
                 for (head, bias) in self.time.iter().enumerate() {
                     let start = head * HEAD;
                     let query = &qkv[i][start..start + HEAD];
                     for (j, score) in logits.iter_mut().enumerate() {
                         let k = WIDTH + start;
-                        let relation = if i == j {
-                            0
-                        } else {
-                            arcs[i].relation(&arcs[j])
-                        };
+                        let relation = if i == j { 0 } else { relation(i, j) };
                         *score = dot(query, &qkv[j][k..k + HEAD]) * 0.25 + bias[relation];
                     }
                     let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -143,11 +165,68 @@ impl Model {
                 }
                 let h = self.norm.residual(x[i], self.out.apply(&context));
                 let ff = self.up.apply::<{ WIDTH * 2 }>(&h).map(silu);
-                let z = self.last.residual(h, self.down.apply(&ff));
-                sigmoid(self.readout.apply::<1>(&z)[0])
+                self.last.residual(h, self.down.apply(&ff))
             })
             .collect()
     }
+}
+
+impl Acoustic {
+    fn fuse(&self, frames: &[Vec<f32>], arcs: &[Arc], words: &mut [Row]) {
+        let x: Vec<_> = frames
+            .iter()
+            .map(|f| self.frames.project::<CHANNELS>(f).map(silu))
+            .collect();
+        let hidden = self.frames.encode(&x, |i, j| {
+            (if i > j { 14 } else { 18 }) + distance(i.abs_diff(j) as u32)
+        });
+        for (word, arc) in words.iter_mut().zip(arcs) {
+            let span = &hidden[arc.1 as usize..=arc.2 as usize];
+            let pooled: Row =
+                std::array::from_fn(|k| span.iter().map(|v| v[k]).sum::<f32>() / span.len() as f32);
+            for (w, h) in word.iter_mut().zip(self.fusion.apply::<WIDTH>(&pooled)) {
+                *w += h;
+            }
+        }
+    }
+}
+
+impl Model {
+    fn valid(&self) -> bool {
+        self.words.valid(FEATURES)
+            && self.readout.fits(WIDTH, 1)
+            && self
+                .acoustic
+                .as_ref()
+                .is_none_or(|a| a.frames.valid(CHANNELS) && a.fusion.fits(WIDTH, WIDTH))
+    }
+
+    fn scores(&self, arcs: &[Arc], frames: &[Vec<f32>]) -> Vec<f32> {
+        let mut words: Vec<_> = arcs
+            .iter()
+            .map(|a| self.words.project::<FEATURES>(&a.3))
+            .collect();
+        if let Some(a) = &self.acoustic {
+            a.fuse(frames, arcs, &mut words);
+        }
+        for w in &mut words {
+            *w = w.map(silu);
+        }
+        self.words
+            .encode(&words, |i, j| arcs[i].relation(&arcs[j]))
+            .iter()
+            .map(|z| sigmoid(self.readout.apply::<1>(z)[0]))
+            .collect()
+    }
+}
+
+fn aligned(id: &str, arcs: &[Arc], frame_id: &str, frames: &[Vec<f32>]) -> bool {
+    id == frame_id
+        && (1..=MAX_FRAMES).contains(&frames.len())
+        && arcs.iter().all(|a| (a.2 as usize) < frames.len())
+        && frames
+            .iter()
+            .all(|f| f.len() == CHANNELS && f.iter().all(|v| v.is_finite()))
 }
 
 // Both frame bounds belong to the word. A blank path wins ties.
@@ -200,24 +279,30 @@ fn valid(arcs: &[Arc]) -> bool {
         && arcs.len() - count <= 112
 }
 
-fn protected_path(arcs: &[Arc], scores: &[f32], cost: f32) -> Vec<usize> {
+fn blocked(arcs: &[Arc]) -> Vec<bool> {
     let fixed: Vec<_> = arcs.iter().filter(|a| anchor(&a.0)).map(|a| a.1).collect();
+    arcs.iter()
+        .map(|a| {
+            let start = fixed.partition_point(|&t| t < a.1.saturating_sub(1));
+            fixed
+                .get(start)
+                .is_some_and(|&t| t <= a.2.saturating_add(1))
+        })
+        .collect()
+}
+
+fn protected_path(arcs: &[Arc], scores: &[f32], cost: f32) -> Vec<usize> {
     let weights: Vec<_> = arcs
         .iter()
         .zip(scores)
-        .map(|(a, &p)| {
+        .zip(blocked(arcs))
+        .map(|((a, &p), blocked)| {
             if anchor(&a.0) {
                 1. + cost
+            } else if blocked {
+                0.
             } else {
-                let start = fixed.partition_point(|&t| t < a.1.saturating_sub(1));
-                if fixed
-                    .get(start)
-                    .is_some_and(|&t| t <= a.2.saturating_add(1))
-                {
-                    0.
-                } else {
-                    p
-                }
+                p
             }
         })
         .collect();
@@ -267,11 +352,69 @@ fn resolve_boundary(arcs: &[Arc], scores: &[f32], cost: f32, picks: &mut [usize]
     }
 }
 
+// Longest ordered subsequence with non-overlapping, inclusive frame spans.
+fn ceiling(arcs: &[Arc], words: &[String], protect: bool) -> usize {
+    let blocked = blocked(arcs);
+    let mut prev = vec![0; arcs.len() + 1];
+    let mut next = prev.clone();
+    for w in words {
+        for (i, a) in arcs.iter().enumerate() {
+            next[i + 1] = prev[i + 1].max(next[i]);
+            if a.0 == *w && !(protect && blocked[i]) {
+                let end = arcs[..i].partition_point(|b| b.2 < a.1);
+                next[i + 1] = next[i + 1].max(prev[end] + 1);
+            }
+        }
+        std::mem::swap(&mut prev, &mut next);
+    }
+    prev[arcs.len()]
+}
+
+fn coverage(path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut refs = io::BufReader::new(std::fs::File::open(path)?).lines();
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    for line in io::stdin().lock().lines() {
+        let (id, arcs): (String, Vec<Arc>) = serde_json::from_str(&line?)?;
+        let (key, words): (String, Vec<String>) =
+            serde_json::from_str(&refs.next().ok_or("缺少参考词")??)?;
+        if !valid(&arcs)
+            || id.trim().is_empty()
+            || key != id
+            || words
+                .iter()
+                .any(|w| w.is_empty() || !w.bytes().all(|b| b.is_ascii_lowercase()))
+        {
+            return Err("候选或参考词有误".into());
+        }
+        serde_json::to_writer(
+            &mut out,
+            &(
+                id,
+                words.len(),
+                ceiling(&arcs, &words, false),
+                ceiling(&arcs, &words, true),
+            ),
+        )?;
+        writeln!(out)?;
+    }
+    if refs.next().is_some() {
+        return Err("存在多余的参考词".into());
+    }
+    Ok(out.flush()?)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let name = args
-        .next()
-        .ok_or("用法  voice_path model.json cost < arcs.jsonl")?;
+    let name = args.next().ok_or(
+        "用法  voice_path model.json cost [--joint|--dynamic [frames.jsonl]] < arcs.jsonl",
+    )?;
+    if name == "--coverage" {
+        let refs = args.next().ok_or("缺少参考词文件")?;
+        if args.next().is_some() {
+            return Err("用法  voice_path --coverage refs.jsonl < arcs.jsonl".into());
+        }
+        return coverage(&refs);
+    }
     let cost: f32 = args.next().ok_or("缺少选词门槛")?.parse()?;
     let model: Model = serde_json::from_slice(&std::fs::read(name)?)?;
     let mode = args.next();
@@ -280,6 +423,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None | Some("--joint") => false,
         Some("--dynamic") => true,
         _ => return Err("仅支持 --joint 或 --dynamic".into()),
+    };
+    let mut input = match (model.acoustic.is_some(), args.next()) {
+        (true, Some(path)) if joint => Some(io::BufReader::new(std::fs::File::open(path)?).lines()),
+        (false, None) => None,
+        _ => return Err("声学模型需要同时提供联合模式和逐帧特征".into()),
     };
     if !model.valid() || !(0.0..=1.0).contains(&cost) || args.next().is_some() {
         return Err("模型或门槛有误".into());
@@ -295,8 +443,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !valid(&arcs) || joint && id.trim().is_empty() {
             return Err("候选的区间、顺序或特征有误".into());
         }
+        let mut frames = Vec::new();
+        if let Some(lines) = &mut input {
+            let raw = lines.next().ok_or("缺少逐帧特征")??;
+            let (key, data): (String, Vec<Vec<f32>>) = serde_json::from_str(&raw)?;
+            if !aligned(&id, &arcs, &key, &data) {
+                return Err("声学特征与候选不匹配".into());
+            }
+            frames = data;
+        }
         let start = Instant::now();
-        let scores = model.scores(&arcs);
+        let scores = model.scores(&arcs, &frames);
         if !scores.iter().all(|x| x.is_finite()) {
             return Err("无效分数".into());
         }
@@ -325,6 +482,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output.flush()?;
         }
     }
+    if input.is_some_and(|mut lines| lines.next().is_some()) {
+        return Err("存在多余的逐帧特征".into());
+    }
     Ok(output.flush()?)
 }
 
@@ -333,6 +493,42 @@ mod tests {
     use super::*;
     fn arc(w: &str, a: u32, b: u32) -> Arc {
         Arc(w.into(), a, b, vec![0.; FEATURES])
+    }
+
+    #[test]
+    fn ceiling_respects_order_repeated_words_and_protected_frames() {
+        let arcs = [
+            arc("a", 0, 1),
+            arc("b", 1, 1),
+            arc("字", 2, 2),
+            arc("a", 4, 5),
+        ];
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(ceiling(&arcs, &words(&["a", "b"]), false), 1);
+        assert_eq!(ceiling(&arcs, &words(&["b", "a"]), false), 2);
+        assert_eq!(ceiling(&arcs, &words(&["a", "a", "a"]), false), 2);
+        assert_eq!(ceiling(&arcs, &words(&["a", "b", "a"]), true), 1);
+        assert_eq!(ceiling(&[], &words(&["a"]), true), 0);
+    }
+
+    #[test]
+    fn reject_overflowing_weights() {
+        let layer: Linear = serde_json::from_str(r#"{"weight":[[1.0]],"bias":[1e100]}"#).unwrap();
+        assert!(!layer.fits(1, 1));
+    }
+
+    #[test]
+    fn require_matching_frames_and_inclusive_end() {
+        let arcs = [arc("ok", 0, 1)];
+        let mut data = vec![vec![0.; CHANNELS]; 2];
+        assert!(aligned("a", &arcs, "a", &data));
+        assert!(!aligned("a", &arcs, "b", &data));
+        assert!(!aligned("a", &arcs, "a", &data[..1]));
+        data[1][0] = f32::NAN;
+        assert!(!aligned("a", &arcs, "a", &data));
+        data[1].clear();
+        assert!(!aligned("a", &arcs, "a", &data));
+        assert!(!aligned("a", &[], "a", &[]));
     }
 
     #[test]

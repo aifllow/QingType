@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 report=examples/quality/voice.json
-digest=$(sha256sum assets/{models,recovery}.json src/text/rank/recovery.rs examples/quality/voice lexicon/v2/latest.json | sha256sum | cut -c1-64)
+digest=$(sha256sum assets/{models,recovery}.json src/text/{rank,rank/recovery,table,terms}.rs src/voice/consensus.rs examples/quality/voice lexicon/v2/latest.json | sha256sum | cut -c1-64)
 
 verify() {
     jq -e --arg digest "$digest" '

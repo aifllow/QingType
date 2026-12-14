@@ -38,8 +38,6 @@ fn single_digit(primary: &str, first: &str) -> bool {
 }
 
 fn keep_native(primary: &str, first: &str, second: Option<&str>, n: usize, margin: f32) -> bool {
-    static PHRASES: LazyLock<Vec<&str>> =
-        LazyLock::new(|| super::pinyin::phrases().map(|(word, _, _)| word).collect());
     if primary == first || n == 4 && margin < 0.65 || n > 8 && margin < 0.3 {
         return true;
     }
@@ -59,6 +57,12 @@ fn keep_native(primary: &str, first: &str, second: Option<&str>, n: usize, margi
             return true;
         }
     }
+    drops_phrase(primary, first)
+}
+
+pub(super) fn drops_phrase(primary: &str, first: &str) -> bool {
+    static PHRASES: LazyLock<Vec<&str>> =
+        LazyLock::new(|| super::pinyin::phrases().map(|(word, _, _)| word).collect());
     PHRASES
         .iter()
         .any(|w| primary.contains(w) && !first.contains(w))
@@ -83,9 +87,9 @@ impl Sentences {
         }
     }
 
-    pub fn extend(&mut self, hint: &str, choices: &mut Vec<Choice>) {
+    pub fn extend(&mut self, hint: &str, choices: &mut Vec<Choice>, uer: Option<&super::Model>) {
         let canonical = window(hint);
-        if !self.pending(&canonical) {
+        if !self.parallel() {
             return;
         }
         let n = choices[0].text.chars().count();
@@ -97,11 +101,11 @@ impl Sentences {
             .rposition(|c| !c.corrected.is_empty() || c.mode != mode || c.text.chars().count() == n)
             .unwrap_or(0)
             + 1;
-        if pos >= PAGE {
+        if pos >= PAGE && (uer.is_none() || n > WINDOW) {
             return;
         }
         let mut buf = [0; 1024];
-        for (text, sound) in self.decode(&canonical, &mut buf) {
+        for (index, (text, sound)) in self.decode(&canonical, &mut buf).enumerate() {
             if sound != canonical || !han(text) || text.chars().count() != count {
                 continue;
             }
@@ -114,12 +118,24 @@ impl Sentences {
                 continue;
             }
             let full = text.to_owned() + tail;
-            if super::preserves_markers(first, &full) && !choices.iter().any(|c| c.text == full) {
+            if !super::preserves_markers(first, &full) {
+                continue;
+            }
+            let found = choices.iter().position(|c| c.text == full);
+            let target = found.unwrap_or(pos);
+            if found.is_none() && pos < PAGE {
                 choices.insert(pos, Choice::new(full, mode));
                 pos += 1;
-                if pos == PAGE {
-                    break;
-                }
+            }
+            if index == 0
+                && n <= WINDOW
+                && (1..PAGE).contains(&target)
+                && uer.is_some_and(|model| model.supports(&choices[0], &choices[target]))
+            {
+                choices.swap(0, target);
+            }
+            if pos == PAGE {
+                break;
             }
         }
     }
@@ -288,7 +304,7 @@ fn long_sentences_preserve_full_choices_and_corrections() {
         choices[2].corrected = "correction".into();
         let old = choices.clone();
         model.prepare("", mode, hint);
-        model.extend(hint, &mut choices);
+        model.extend(hint, &mut choices, None);
         assert!(choices[..3].iter().zip(&old).all(|(a, b)| a.text == b.text));
         assert!(
             choices

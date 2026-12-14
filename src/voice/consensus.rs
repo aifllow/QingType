@@ -447,7 +447,22 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                     && let Some((second, 100..)) = dict.lookup(&key[first.len()..])
                     && aligned(here, context(other, v.start()..next.end()))
                 {
-                    offer(format!("{name} {second}"), idx, !confirmed);
+                    let spacing = idx == 0
+                        && j == position
+                        && line.len() == original.len() + 1
+                        && raw == key
+                        && v.as_str() == name
+                        && next.as_str() == second
+                        && !terms::protected_english(name, reserved)
+                        && !terms::protected_english(second, reserved)
+                        && here.0.chars().count() == 2
+                        && here.1.chars().count() == 2
+                        && here == context(other, v.start()..next.end())
+                        && tracks[2].iter().any(|w| {
+                            w.as_str().eq_ignore_ascii_case(raw)
+                                && context(readings[2], w.range()) == here
+                        });
+                    offer(format!("{name} {second}"), idx, !confirmed || spacing);
                 }
                 if name.len() < 3 || terms::ENGLISH.names.contains(&first) || !aligned(here, there)
                 {
@@ -818,6 +833,27 @@ mod tests {
         ] {
             let mut text = raw.to_owned();
             restore(&mut text, tracks, &[personal]);
+            assert_eq!(text, raw);
+        }
+    }
+
+    #[test]
+    fn streaming_can_confirm_letters_without_confirming_word_boundaries() {
+        let split = "这套 in house 系统";
+        let mut s = String::from("这套 inhouse 系统");
+        restore(&mut s, [split, "", "这套 INHOUSE 系统"], &[]);
+        assert_eq!(s, split);
+        for (raw, other, live) in [
+            ("这套 inHouse 系统", split, "这套 INHOUSE 系统"),
+            ("这套 inhouse 系统", split, "这套 INHOUSE"),
+            (
+                "这套 notreally 系统",
+                "这套 not really 系统",
+                "这套 NOTREALLY 系统",
+            ),
+        ] {
+            let mut text = raw.to_owned();
+            restore(&mut text, [other, "", live], &[]);
             assert_eq!(text, raw);
         }
     }

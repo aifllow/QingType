@@ -1,5 +1,5 @@
 {
-  "digest": "3babcc72dcace2cf4c4e3afa82f34bc3a715038689f5ac7b76768a0c4e5d28e4",
+  "digest": "d2cd7504c65e6f67d5e2a0750e20d86bd49fe0f17283477d11fc6bd8d37d7124",
   "validation": {
     "samples": 213,
     "reference": 851,
@@ -7,17 +7,17 @@
     "base": 588,
     "base_predicted": 792,
     "dictionary": 598,
-    "hits": 613,
+    "hits": 614,
     "predicted": 791,
-    "changed": 25,
-    "improved": 24,
+    "changed": 26,
+    "improved": 25,
     "lost": 0,
     "unchanged_score": 1,
     "unseen": 87,
     "unseen_hits": 54,
     "missing": 12,
     "clean": 61,
-    "exact": 75,
+    "exact": 76,
     "damaged": 0
   },
   "tai": {
@@ -26,9 +26,9 @@
     "raw": 50,
     "base": 50,
     "base_predicted": 72,
-    "dictionary": 54,
-    "hits": 57,
-    "predicted": 72,
+    "dictionary": 56,
+    "hits": 58,
+    "predicted": 73,
     "changed": 7,
     "improved": 7,
     "lost": 0,
@@ -37,7 +37,7 @@
     "unseen_hits": 32,
     "missing": 0,
     "clean": 8,
-    "exact": 8,
+    "exact": 9,
     "damaged": 0
   },
   "aishell": {

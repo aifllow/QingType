@@ -90,6 +90,7 @@ pub struct Settings {
     pub phrases: BTreeMap<String, String>,
     pub glossary: BTreeMap<String, Entry>,
     pub semantic: bool,
+    pub long_review: bool,
     pub correct: bool,
     pub asr: String,
     pub shift: bool,
@@ -120,6 +121,7 @@ impl Default for Settings {
             phrases: BTreeMap::new(),
             glossary: BTreeMap::new(),
             semantic: true,
+            long_review: false,
             correct: true,
             asr: "sense".into(),
             shift: true,
@@ -196,6 +198,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_review_is_opt_in() {
+        let file = NamedTempFile::new().unwrap();
+        for (data, active) in [
+            (r#"{"semantic":true}"#, false),
+            (r#"{"long_review":true}"#, true),
+        ] {
+            std::fs::write(file.path(), data).unwrap();
+            assert_eq!(Settings::parse(file.path()).unwrap().long_review, active);
+        }
+    }
 
     #[test]
     fn legacy_light_preference_survives_migration() {

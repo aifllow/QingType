@@ -349,6 +349,8 @@ pub(super) fn build(page: &gtk::Box, ui: &Ui) {
     toggle!(keyboard, spacing, "中英文之间自动留空");
     toggle!(keyboard, correct, "拼写建议");
     let semantic = toggle!(keyboard, semantic, "按语境选择同音词");
+    let review = toggle!(keyboard, long_review, "长句复核");
+    review.set_subtitle("复核 10 至 16 个音节的同音字，按键可能稍慢");
     toggle!(keyboard, long_preview, "预览长句").set_subtitle("按方向键修改拼音");
 
     let local = group(&learning, "本机学习");
@@ -444,6 +446,7 @@ pub(super) fn build(page: &gtk::Box, ui: &Ui) {
             "仅在识别分歧大时重听"
         });
         let context = crate::config::runtime().join("context/flax_model.msgpack");
+        review.set_sensitive(p.semantic && context.is_file());
         semantic.set_subtitle(if context.is_file() {
             "本机中文模型"
         } else {

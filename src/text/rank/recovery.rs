@@ -123,7 +123,88 @@ fn ambiguous(raw: &str, word: &str) -> bool {
     other
 }
 
-pub(super) fn choose(raw: &str, choices: &[Proposal]) -> Option<usize> {
+pub(super) fn competing_edit(dict: &super::Lexicon, raw: &str) -> bool {
+    let n = raw.len();
+    let known = |s: &str| terms::established(s) || dict.lookup(s).is_some();
+    let mut near = String::with_capacity(n);
+    for (i, c) in raw.char_indices() {
+        near.clear();
+        near.push_str(&raw[..i]);
+        near.push_str(&raw[i + 1..]);
+        if known(&near) {
+            return true;
+        }
+        if i + 1 < n {
+            near.insert(i + 1, c);
+            if known(&near) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// Two interior letters can be dropped in both passes. A nearer spelling vetoes the repair.
+pub(super) fn interior<'a>(
+    dict: &'a super::Lexicon,
+    raw: &str,
+    protected: &[&str],
+) -> Option<&'a str> {
+    let n = raw.len();
+    if !(7..=16).contains(&n)
+        || !raw.bytes().all(|b| b.is_ascii_lowercase())
+        || terms::ENGLISH.acronyms.contains(raw)
+        || terms::protected_english(raw, protected)
+    {
+        return None;
+    }
+    let eng = &terms::ENGLISH;
+    let mut matches = eng
+        .words
+        .with_prefix(&raw[..2])
+        .chain(eng.names.with_prefix(&raw[..2]))
+        .filter(|w| {
+            if w.len() != n + 2 || !w.ends_with(&raw[n - 2..]) {
+                return false;
+            }
+            let i = raw
+                .bytes()
+                .zip(w.bytes())
+                .take_while(|(a, b)| a == b)
+                .count()
+                .min(n - 2);
+            raw[i..] == w[i + 2..]
+        });
+    let full = matches.next()?;
+    let (word, weight) = dict.lookup(full)?;
+    if matches.any(|w| w != full)
+        || competing_edit(dict, raw)
+        || weight < 100
+        || word != full
+        || !eng.words.contains(full)
+        || eng.names.contains(full)
+        || eng.acronyms.contains(full)
+        || dict.canonical(full).is_some()
+        || terms::protected_english(full, protected)
+    {
+        return None;
+    }
+    let known = |s: &str| terms::established(s) || dict.lookup(s).is_some();
+    let mut ambiguous = false;
+    super::letter_edits(raw, |s| ambiguous = ambiguous || known(s));
+    (!ambiguous).then_some(word)
+}
+
+pub(super) fn restore(raw: &str, choice: Proposal) -> Option<String> {
+    let (index, p) = NET.predict(raw, std::slice::from_ref(&choice));
+    (index == 1 && p >= 0.70).then_some(choice.name)
+}
+
+pub(super) fn choose(
+    raw: &str,
+    choices: &[Proposal],
+    donor: impl FnOnce(&str) -> bool,
+) -> Option<usize> {
     let a = raw.len();
     if !(6..=24).contains(&a)
         || !raw.bytes().all(|c| c.is_ascii_lowercase())
@@ -145,7 +226,6 @@ pub(super) fn choose(raw: &str, choices: &[Proposal]) -> Option<usize> {
         || !terms::ENGLISH.words.contains(word)
         || terms::protected_english(word, &[])
         || !word.starts_with(&raw[..2])
-        || !word.ends_with(&raw[a - 2..])
     {
         return None;
     }
@@ -154,7 +234,9 @@ pub(super) fn choose(raw: &str, choices: &[Proposal]) -> Option<usize> {
     let single =
         b == a + 1 && x[3] == 1. && (x[8..11].contains(&1.) || x[11..14].iter().sum::<f32>() >= 2.);
     let confirmed = b > a + 1 && p >= 0.90 && x[10] == 1. && features(raw, choice)[22] == 1.;
-    ((single || confirmed) && !ambiguous(raw, word)).then_some(winner)
+    let local = b == a + 1 && x[3] == 1. && !terms::ENGLISH.names.contains(word) && donor(word);
+    ((local || (single || confirmed) && word.ends_with(&raw[a - 2..])) && !ambiguous(raw, word))
+        .then_some(winner)
 }
 
 #[cfg(test)]
@@ -199,14 +281,14 @@ mod tests {
         assert_eq!(winner, 4);
         assert!((p - 0.7228932).abs() < 1e-5, "{p}");
         if terms::ENGLISH.words.contains("internship") {
-            assert_eq!(choose("intership", &choices), Some(3));
+            assert_eq!(choose("intership", &choices, |_| false), Some(3));
         }
         choices.reverse();
         assert_eq!(NET.predict("intership", &choices).0, 1);
-        assert_eq!(choose("Intership", &choices), None);
-        assert_eq!(choose("internshipship", &choices), None);
+        assert_eq!(choose("Intership", &choices, |_| false), None);
+        assert_eq!(choose("internshipship", &choices, |_| false), None);
         assert_eq!(
-            choose("intership", &vec![choices[0].clone(); MAX + 1]),
+            choose("intership", &vec![choices[0].clone(); MAX + 1], |_| false),
             None
         );
     }

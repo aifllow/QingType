@@ -23,7 +23,7 @@ for split in "$@"; do
         test "$(grep -c ^..Done "$0.log")" = "$(wc -l < "$0")"'
     cat "$dir"/id.????.log > "$dir/data"
     mv "$dir/data" "$root/raw/$split.jsonl"
-    sha256sum assets/models.json Cargo.lock src/voice/{decode,evidence,overlap,timeline,mod}.rs src/text/{terms,words}.rs examples/transcribe.rs \
+    sha256sum assets/models.json Cargo.lock src/voice/{decode,evidence,overlap,timeline,mod}.rs src/text/{terms,table,words}.rs examples/transcribe.rs \
         "$root/corpus/$split.tsv" "$root/raw/$split.jsonl" > "$root/raw/$split.sha256"
     find "$dir" -depth -delete
 done

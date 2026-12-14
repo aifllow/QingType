@@ -25,7 +25,7 @@ pub struct Proposal {
 pub struct Decision {
     pub range: std::ops::Range<usize>,
     pub options: Vec<Proposal>,
-    fallback: Option<usize>,
+    fallback: Option<String>,
     first_in_segment: bool,
 }
 
@@ -63,9 +63,9 @@ impl Model {
                 if recovered {
                     return None;
                 }
-                let word = d.options.get(d.fallback?)?;
+                let word = d.fallback.as_deref()?;
                 recovered = true;
-                Some(word.name.as_str())
+                Some(word)
             });
             if let Some(name) = best {
                 text.replace_range(d.range.clone(), name);
@@ -263,18 +263,9 @@ impl Lexicon {
                 continue;
             }
             let candidates = self.index.neighbors(raw, &witnesses);
-            let mut options = Vec::new();
             let prefix = super::tail(&text[..m.start()], 16);
             let suffix = super::head(&text[m.end()..], 16);
-            for &name in &candidates {
-                if terms::custom(name, protected)
-                    || self.canonical(name).is_some_and(|canonical| {
-                        !witnesses.contains(&name)
-                            && self.infer(raw, prefix, suffix) != Some(canonical)
-                    })
-                {
-                    continue;
-                }
+            let proposal = |name: &str, count: usize| {
                 let (standard, weight) = self.index.word(name).unwrap();
                 let common = raw
                     .bytes()
@@ -298,21 +289,62 @@ impl Lexicon {
                     (witnesses[1] == raw) as u8 as f32,
                     (witnesses[2] == raw) as u8 as f32,
                     f32::from(weight) / 255.,
-                    1. / candidates.len() as f32,
+                    1. / count as f32,
                     (terms::established(name)) as u8 as f32,
                     f32::from(self.affinity(standard, prefix, suffix)) / 255.,
                 ];
                 let replacement = self.canonical(name).unwrap_or(standard);
-                options.push(Proposal {
+                Proposal {
                     name: replacement.to_owned(),
                     features,
-                });
+                }
+            };
+            let mut options = Vec::new();
+            for &name in &candidates {
+                if terms::custom(name, protected)
+                    || self.canonical(name).is_some_and(|canonical| {
+                        !witnesses.contains(&name)
+                            && self.infer(raw, prefix, suffix) != Some(canonical)
+                    })
+                {
+                    continue;
+                }
+                options.push(proposal(name, candidates.len()));
             }
-            if !options.is_empty() {
-                let fallback = recovery::choose(m.as_str(), &options).filter(|&i| {
-                    self.canonical(&options[i].name).is_none()
-                        && heard.iter().filter(|w| *w == raw).nth(1).is_none()
-                });
+            let fallback = if heard.iter().filter(|w| *w == raw).nth(1).is_some() {
+                None
+            } else {
+                let repeated = witnesses[0] == raw
+                    && terms::english()
+                        .find_iter(readings[0])
+                        .nth(pos)
+                        .is_some_and(|w| w.as_str() == raw && !terms::literal(readings[0], w));
+                let donor = |name: &str| {
+                    repeated
+                        && terms::english()
+                            .find_iter(text)
+                            .zip(terms::english().find_iter(readings[0]))
+                            .any(|(a, b)| {
+                                a.as_str() == name
+                                    && b.as_str() == name
+                                    && !terms::literal(text, a)
+                                    && !terms::literal(readings[0], b)
+                            })
+                        && !recovery::competing_edit(self, raw)
+                };
+                recovery::choose(m.as_str(), &options, donor)
+                    .map(|i| &options[i].name)
+                    .filter(|name| self.canonical(name).is_none())
+                    .cloned()
+                    .or_else(|| {
+                        if !repeated {
+                            return None;
+                        }
+                        let word = recovery::interior(self, m.as_str(), protected)?;
+                        recovery::restore(m.as_str(), proposal(word, 1))
+                    })
+            };
+            if !options.is_empty() || fallback.is_some() {
                 decisions.push(Decision {
                     range: m.range(),
                     options,
@@ -374,7 +406,7 @@ mod tests {
                         features: [0.; 18],
                     },
                 ],
-                fallback: Some(1),
+                fallback: Some("second".into()),
                 first_in_segment,
             }
         };
@@ -392,6 +424,55 @@ mod tests {
             }
             .rewrite(&mut text, &choices);
             assert_eq!(text, expected);
+        }
+    }
+
+    #[test]
+    fn repeated_clips_need_a_unique_completion_or_a_local_witness() {
+        let lexicon = lexicon::current();
+        let run = |s: &str, other: &str, reserved: &[&str]| {
+            let mut out = s.to_owned();
+            let decisions = lexicon.decisions(s, [other, "", ""], reserved);
+            lexicon
+                .model
+                .as_ref()
+                .unwrap()
+                .rewrite(&mut out, &decisions);
+            out
+        };
+        for word in [
+            "instigations",
+            "inrdependent",
+            "acvities",
+            "conferees",
+            "earworms",
+            "the call was inlined and we are inclined to keep it",
+            "she repots the flowers and reports the results",
+        ] {
+            assert_eq!(run(word, word, &[]), word);
+        }
+        let raw = "abities";
+        for (text, other) in [
+            (raw, ""),
+            (raw, "Abities"),
+            ("Abities", raw),
+            ("账号是abities", raw),
+            ("abities abities", "abities abities"),
+        ] {
+            assert_eq!(run(text, other, &[]), text);
+        }
+        for custom in [raw, "abilities"] {
+            assert_eq!(run(raw, raw, &[custom]), raw);
+        }
+        if terms::ENGLISH.words.contains("abilities") {
+            assert_eq!(run(raw, raw, &[]), "abilities");
+        } else {
+            assert_eq!(run(raw, raw, &[]), raw);
+        }
+        if terms::ENGLISH.words.contains("children") {
+            let text = "chilren 和 children";
+            assert_eq!(run(text, text, &[]), "children 和 children");
+            assert_eq!(run("chilren", "chilren", &[]), "chilren");
         }
     }
 

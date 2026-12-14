@@ -648,6 +648,16 @@ impl Composer {
         let mut displaced = None;
         let mut adapted = false;
         let prefix = self.semantic_prefix();
+        let mut review = self.prefs.long_review
+            && self.prefs.semantic
+            && prefix.is_empty()
+            && self.prose
+            && !self.transient
+            && !self.literal_context
+            && !self.replacing
+            && !self.original_view
+            && !self.forgotten
+            && self.parts.is_empty();
         if !readings.is_empty() {
             let mut best = readings.remove(0);
             if best.n < raw.len() {
@@ -664,6 +674,7 @@ impl Composer {
                     && let Some((revised, manual)) =
                         self.memory.adapt(&raw, &best, &self.lookup_prefix())
                 {
+                    review = false;
                     if !revised.is_empty() {
                         adapted = true;
                         items.push(Choice::new(revised, active));
@@ -695,6 +706,17 @@ impl Composer {
                         #[cfg(feature = "experimental-msime")]
                         Ranking::Msime(model) if expanded => {
                             model.promote(&prefix, &mut best.choices, n)
+                        }
+                        Ranking::Uer(model)
+                            if !agreed && prefix.is_empty() && (10..=12).contains(&n) =>
+                        {
+                            if review
+                                && let Some(alt) = best.choices.get(1)
+                                && alt.text.chars().count() == n
+                                && model.supports(&best.choices[0], alt)
+                            {
+                                best.choices.swap(0, 1);
+                            }
                         }
                         Ranking::Uer(model) if !agreed || !prefix.is_empty() => {
                             model.promote(&prefix, &mut best.choices, n)
@@ -808,11 +830,11 @@ impl Composer {
             }
         }
         if !adapted && !self.custom(&lower) {
-            self.suggest(displaced, allow_completion);
+            self.suggest(displaced, allow_completion, review);
         }
     }
 
-    fn suggest(&mut self, displaced: Option<Choice>, allow_completion: bool) {
+    fn suggest(&mut self, displaced: Option<Choice>, allow_completion: bool, review: bool) {
         if !self.prose
             || self.transient
             || self.literal_context
@@ -857,7 +879,7 @@ impl Composer {
         let (revised, original) = match (changed, displaced) {
             (Some(value), _) if !value.is_empty() && value != first.text => (value, first.clone()),
             (_, Some(old)) => (first.text.clone(), old),
-            _ if allow_completion => return self.complete_sentence(),
+            _ if allow_completion => return self.complete_sentence(review),
             _ => return,
         };
         let mut suggestion = Choice::new(revised, first.mode);
@@ -867,7 +889,7 @@ impl Composer {
         self.choices.splice(..0, [suggestion, original]);
     }
 
-    fn complete_sentence(&mut self) {
+    fn complete_sentence(&mut self, review: bool) {
         let first = &self.choices[0];
         let n = first.text.chars().count();
         if n < 5
@@ -888,7 +910,11 @@ impl Composer {
         }
         if n > 12 {
             if let Some(model) = &mut self.sentences {
-                model.extend(&self.learn_hint, &mut self.choices);
+                model.extend(
+                    &self.learn_hint,
+                    &mut self.choices,
+                    self.ranking.uer().filter(|_| review),
+                );
             }
             return;
         }

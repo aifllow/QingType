@@ -46,6 +46,20 @@ impl Table {
         self.data.push_str(value);
     }
 
+    pub(super) fn index_sorted(&mut self) {
+        self.rows
+            .sort_unstable_by(|a, b| a.key(&self.data).cmp(b.key(&self.data)));
+        self.index();
+    }
+
+    pub(super) fn with_prefix(&self, prefix: &str) -> impl Iterator<Item = &str> {
+        let start = self.rows.partition_point(|r| r.key(&self.data) < prefix);
+        self.rows[start..]
+            .iter()
+            .map(|r| r.key(&self.data))
+            .take_while(move |s| s.starts_with(prefix))
+    }
+
     pub fn index(&mut self) {
         self.buckets = vec![u32::MAX; self.rows.len().next_power_of_two()];
         for (i, row) in self.rows.iter_mut().enumerate() {
@@ -92,6 +106,21 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sorted_prefix_preserves_full_lookups() {
+        let mut t = Table::default();
+        for s in ["some", "cat", "car", "care", "and"] {
+            t.push(s, s, 1);
+        }
+        t.index_sorted();
+        assert_eq!(
+            t.with_prefix("ca").collect::<Vec<_>>(),
+            ["car", "care", "cat"]
+        );
+        assert_eq!(t.get("some"), Some(("some", 1)));
+        assert!(t.with_prefix("x").next().is_none());
+    }
+
     #[test]
     fn compact_index_preserves_text_case_and_weights() {
         let mut t = Table::default();

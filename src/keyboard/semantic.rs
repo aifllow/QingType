@@ -33,6 +33,58 @@ pub(super) fn gelu(values: &mut [f32]) {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+pub(super) fn gelu8(a: std::arch::x86_64::__m256) -> std::arch::x86_64::__m256 {
+    use std::arch::x86_64::*;
+    let scale = _mm256_set1_ps;
+    // (1+tanh(t))/2 = 1/(1+exp(-2t)). Evaluate exp(z) as
+    // 2^n times a sixth-degree Taylor polynomial on [-ln(2)/2, ln(2)/2].
+    let z = _mm256_mul_ps(
+        _mm256_mul_ps(scale(-1.5957692), a),
+        _mm256_add_ps(
+            scale(1.),
+            _mm256_mul_ps(_mm256_mul_ps(scale(0.044715), a), a),
+        ),
+    );
+    let z = _mm256_min_ps(_mm256_max_ps(z, scale(-32.)), scale(32.));
+    let n = _mm256_cvtps_epi32(_mm256_mul_ps(z, scale(std::f32::consts::LOG2_E)));
+    let nf = _mm256_cvtepi32_ps(n);
+    let r = _mm256_sub_ps(
+        _mm256_sub_ps(z, _mm256_mul_ps(nf, scale(0.693_359_4))),
+        _mm256_mul_ps(nf, scale(-0.00021219444)),
+    );
+    let mut p = scale(1. / 720.);
+    for c in [1. / 120., 1. / 24., 1. / 6., 0.5, 1., 1.] {
+        p = _mm256_add_ps(_mm256_mul_ps(p, r), scale(c));
+    }
+    let two_n = _mm256_castsi256_ps(_mm256_slli_epi32::<23>(_mm256_add_epi32(
+        n,
+        _mm256_set1_epi32(127),
+    )));
+    _mm256_div_ps(a, _mm256_add_ps(scale(1.), _mm256_mul_ps(p, two_n)))
+}
+
+fn activate(values: &mut [f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        #[target_feature(enable = "avx2")]
+        fn apply(rows: &mut [[f32; 8]]) {
+            for row in rows {
+                use std::arch::x86_64::*;
+                unsafe {
+                    let x = _mm256_loadu_ps(row.as_ptr());
+                    _mm256_storeu_ps(row.as_mut_ptr(), gelu8(x));
+                }
+            }
+        }
+        let (rows, tail) = values.as_chunks_mut::<8>();
+        unsafe { apply(rows) }
+        return gelu(tail);
+    }
+    gelu(values);
+}
+
 const TILE: usize = 16;
 
 fn fast_dense() -> bool {
@@ -76,27 +128,47 @@ impl Dense {
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "fma")]
-    fn project<const M: usize>(&self, x: &[f32], y: &mut [f32]) {
+    fn project(&self, x: &[f32], y: &mut [f32]) {
+        #[target_feature(enable = "fma")]
+        fn block<const M: usize>(x: &[f32], tile: &[[f32; TILE]], y: &mut [f32], n: usize) {
+            let k = tile.len();
+            let rows: [_; M] = std::array::from_fn(|i| &x[i * k..][..k]);
+            let mut sums = [[0f32; TILE]; M];
+            for (t, weights) in tile.iter().enumerate() {
+                for (sum, row) in sums.iter_mut().zip(rows) {
+                    for (a, w) in sum.iter_mut().zip(weights) {
+                        *a = row[t].mul_add(*w, *a);
+                    }
+                }
+            }
+            for (dst, sum) in y.chunks_mut(n).zip(sums) {
+                for (value, delta) in dst[..TILE].iter_mut().zip(sum) {
+                    *value += delta;
+                }
+            }
+        }
+
         let n = self.bias.len();
         let k = self.kernel.len() / n;
         let m = x.len() / k;
-        for (j, tile) in self.kernel.chunks_exact(k * TILE).enumerate() {
-            for i in (0..m).step_by(M) {
-                let rows: [_; M] = std::array::from_fn(|p| &x[(i + p).min(m - 1) * k..]);
-                let mut sums = [[0f32; TILE]; M];
-                for (t, weights) in tile.as_chunks::<TILE>().0.iter().enumerate() {
-                    for (sum, row) in sums.iter_mut().zip(rows) {
-                        for (a, w) in sum.iter_mut().zip(weights) {
-                            *a = row[t].mul_add(*w, *a);
-                        }
-                    }
+        let weights = self.kernel.as_chunks::<TILE>().0;
+        for (j, tile) in weights.chunks_exact(k).enumerate() {
+            let mut i = 0;
+            while i < m {
+                let src = &x[i * k..];
+                let dst = &mut y[i * n + j * TILE..];
+                // Balance the final blocks to keep independent FMA chains busy.
+                let left = m - i;
+                let rows = left.div_ceil(left.div_ceil(6));
+                match rows {
+                    1 => block::<1>(src, tile, dst, n),
+                    2 => block::<2>(src, tile, dst, n),
+                    3 => block::<3>(src, tile, dst, n),
+                    4 => block::<4>(src, tile, dst, n),
+                    5 => block::<5>(src, tile, dst, n),
+                    _ => block::<6>(src, tile, dst, n),
                 }
-                for (p, sum) in sums.iter().take(m - i).enumerate() {
-                    let dst = &mut y[(i + p) * n + j * TILE..][..TILE];
-                    for (value, delta) in dst.iter_mut().zip(sum) {
-                        *value += delta;
-                    }
-                }
+                i += rows;
             }
         }
     }
@@ -109,13 +181,7 @@ impl Dense {
         #[cfg(target_arch = "x86_64")]
         if fast_dense() {
             // The same runtime check selects this kernel layout at load time.
-            unsafe {
-                if m <= 2 {
-                    self.project::<2>(x, &mut y)
-                } else {
-                    self.project::<6>(x, &mut y)
-                }
-            }
+            unsafe { self.project(x, &mut y) }
             return y;
         }
         // Both tensors are contiguous row-major, with dimensions checked at load.
@@ -198,7 +264,16 @@ struct Layer {
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
+    assert_eq!(a.len(), b.len());
+    let (left, a) = a.as_chunks::<8>();
+    let (right, b) = b.as_chunks::<8>();
+    let mut sums = [0.; 8];
+    for (x, y) in left.iter().zip(right) {
+        for i in 0..8 {
+            sums[i] += x[i] * y[i];
+        }
+    }
+    sums.into_iter().sum::<f32>() + a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>()
 }
 
 fn attend(q: &[f32], k: &[f32], v: &[f32]) -> Vec<f32> {
@@ -262,7 +337,7 @@ impl Layer {
         };
         self.attention.add(x, &joined);
         let mut y = self.hidden.apply(x);
-        gelu(&mut y);
+        activate(&mut y);
         self.output.add(x, &y);
     }
 }
@@ -278,6 +353,43 @@ pub(super) struct Model {
     transform: Dense,
     head: Norm,
     bias: Vec<f32>,
+}
+
+fn confident(scores: &[f32]) -> bool {
+    matches!(scores, [base, alt] if *alt >= 3.5 && alt - base >= 6.)
+}
+
+fn local_change(base: &Choice, alt: &Choice) -> Option<Vec<usize>> {
+    if !matches!(base.span, super::Span::Parsed(_))
+        || base.mode != alt.mode
+        || base.text.len() != alt.text.len()
+        || [base, alt].iter().any(|c| {
+            c.alternate_split
+                || c.shared
+                || !c.corrected.is_empty()
+                || !c.contextual.is_empty()
+                || matches!(c.span, super::Span::Native(_))
+        })
+        || !super::preserves_markers(&base.text, &alt.text)
+        || super::sentence::drops_phrase(&base.text, &alt.text)
+    {
+        return None;
+    }
+    let mut edits = base
+        .text
+        .chars()
+        .zip(alt.text.chars())
+        .enumerate()
+        .filter_map(|(i, (a, b))| (a != b).then_some(i));
+    let first = edits.next()?;
+    let mut positions = vec![first];
+    if let Some(second) = edits.next() {
+        if second != first + 1 || edits.next().is_some() {
+            return None;
+        }
+        positions.push(second);
+    }
+    Some(positions)
 }
 
 impl Model {
@@ -466,9 +578,17 @@ impl Model {
             );
         }
         let mut y = self.transform.apply(&x);
-        gelu(&mut y);
+        activate(&mut y);
         self.head.apply(&mut y);
         Some(y)
+    }
+
+    pub(super) fn supports(&self, base: &Choice, alt: &Choice) -> bool {
+        let Some(positions) = local_change(base, alt) else {
+            return false;
+        };
+        self.scores("", &[base.clone(), alt.clone()], &positions, None)
+            .is_some_and(|s| confident(&s))
     }
 
     pub fn promote(&self, prefix: &str, choices: &mut Vec<Choice>, n: usize) {
@@ -603,19 +723,92 @@ fn projection_handles_partial_tiles_and_bias() {
         },
         bias: vec![0.5; width],
     };
-    for m in [1, 2, 3, 6, 11, 17, 32] {
+    for m in 1..=32 {
         let input: Vec<_> = (0..m * k).map(|i| ((i % 23) as f32 - 11.) / 23.).collect();
         let values = layer.apply(&input);
         for (i, row) in input.chunks_exact(k).enumerate() {
             for j in 0..width {
+                let actual = values[i * width + j];
+                if fast_dense() {
+                    let exact = row
+                        .iter()
+                        .zip(weights.chunks_exact(width))
+                        .fold(0f32, |sum, (x, w)| x.mul_add(w[j], sum))
+                        + 0.5;
+                    assert_eq!(actual.to_bits(), exact.to_bits());
+                }
                 let expected = row
                     .iter()
                     .zip(weights.chunks_exact(width))
                     .map(|(x, w)| x * w[j])
                     .sum::<f32>()
                     + 0.5;
-                assert!((values[i * width + j] - expected).abs() < 1e-5);
+                assert!((actual - expected).abs() < 1e-5);
             }
         }
+    }
+}
+
+#[test]
+fn long_comparisons_need_one_local_unprotected_change() {
+    let pair = |s: &str| Choice::native(s.into(), super::Mode::Full, super::Span::Parsed(36));
+    let base = pair("请把明天的会议时简发给我");
+    let alt = pair("请把明天的会议时间发给我");
+    assert_eq!(local_change(&base, &alt), Some(vec![8]));
+    for text in [
+        "请把明天的会议时简发给我",
+        "请把明天的会议时间发给窝",
+        "请把明天的会议时简发给我吧",
+        "请把明天的会意时简发给你",
+    ] {
+        assert!(local_change(&base, &pair(text)).is_none());
+    }
+    for flag in 0..5 {
+        let mut protected = alt.clone();
+        match flag {
+            0 => protected.corrected = "repair".into(),
+            1 => protected.alternate_split = true,
+            2 => protected.shared = true,
+            3 => protected.contextual = "personal".into(),
+            _ => protected.span = super::Span::Native(1),
+        }
+        assert!(local_change(&base, &protected).is_none());
+        assert!(local_change(&protected, &base).is_none());
+    }
+    assert!(local_change(&Choice::new(base.text.clone(), base.mode), &alt).is_none());
+    for (a, b) in [
+        ("先不发文件", "先补发文件"),
+        ("还有十公里", "还有是公里"),
+        ("还有十公里", "还有十园里"),
+    ] {
+        assert!(local_change(&pair(a), &pair(b)).is_none());
+    }
+}
+
+#[test]
+fn activation_matches_scalar_and_handles_tails() {
+    let mut a: Vec<_> = (-8000..=8000).map(|i| i as f32 / 1000.).collect();
+    let mut b = a.clone();
+    activate(&mut a);
+    gelu(&mut b);
+    assert!(a.into_iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-6));
+}
+
+#[test]
+fn promotion_requires_a_strong_score_and_gap() {
+    assert!(confident(&[-2.5, 3.5]));
+    for scores in [[-8., 3.4], [5., 10.9], [5., 5.], [8., -5.], [0., f32::NAN]] {
+        assert!(!confident(&scores));
+    }
+}
+
+#[test]
+fn dot_includes_short_vectors_and_tails() {
+    let a: Vec<_> = (0..=D).map(|i| (i % 13) as f32).collect();
+    for n in [0, 1, 7, 8, 9, HEAD, D, D + 1] {
+        assert_eq!(
+            dot(&a[..n], &a[..n]),
+            a[..n].iter().map(|x| x * x).sum::<f32>()
+        );
     }
 }
