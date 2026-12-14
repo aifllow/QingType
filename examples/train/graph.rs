@@ -8,57 +8,60 @@ use std::{
 
 const BEAM: usize = 64;
 const MAX_EDGE: usize = 4 * 6;
-const HOMOPHONES: usize = 32;
-pub(super) type Words<'a> = HashMap<String, Vec<(&'a str, f64)>>;
+pub(super) const HOMOPHONES: usize = 32;
+type Words<'a> = HashMap<String, Vec<(&'a str, f64)>>;
 
-fn graph<'a>(chars: &'a str, phrases: &'a str) -> Words<'a> {
-    lexicon(chars, phrases, false)
+#[derive(Default)]
+pub(super) struct Readings(HashMap<String, HashSet<char>>);
+
+impl Readings {
+    pub(super) fn parse<'a>(&mut self, row: &'a str, one: bool) -> Option<(&'a str, String, f64)> {
+        let mut f = row.split('\t');
+        let (Some(word), Some(sound), Some(n)) = (
+            f.next(),
+            f.next(),
+            f.next().and_then(|v| v.parse::<u32>().ok()),
+        ) else {
+            return None;
+        };
+        let len = word.chars().count();
+        if !(1..=4).contains(&len)
+            || one != (len == 1)
+            || !word.chars().all(|c| ('一'..='鿿').contains(&c))
+        {
+            return None;
+        }
+        let code = pinyin(&sound.to_lowercase());
+        let parts = code.split_whitespace();
+        if parts.clone().count() != len || parts.clone().any(|p| p.len() > 6) {
+            return None;
+        }
+        if one {
+            self.0
+                .entry(code.trim().into())
+                .or_default()
+                .insert(word.chars().next().unwrap());
+        } else if !parts
+            .clone()
+            .zip(word.chars())
+            .all(|(k, c)| self.0.get(k).is_some_and(|v| v.contains(&c)))
+        {
+            return None;
+        }
+        Some((word, code, f64::from(n.max(1))))
+    }
 }
 
-pub(super) fn lexicon<'a>(chars: &'a str, phrases: &'a str, separated: bool) -> Words<'a> {
-    let mut single = HashMap::<String, HashSet<char>>::new();
+fn graph<'a>(chars: &'a str, phrases: &'a str) -> Words<'a> {
+    let mut readings = Readings::default();
     let mut dict = Words::new();
     for (data, one) in [(chars, true), (phrases, false)] {
         for row in data.lines() {
-            let mut f = row.split('\t');
-            let (Some(word), Some(sound), Some(n)) = (
-                f.next(),
-                f.next(),
-                f.next().and_then(|v| v.parse::<u32>().ok()),
-            ) else {
-                continue;
-            };
-            let len = word.chars().count();
-            if !(1..=4).contains(&len)
-                || one != (len == 1)
-                || !word.chars().all(|c| ('㐀'..='鿿').contains(&c))
-            {
-                continue;
-            }
-            let code = pinyin(&sound.to_lowercase());
-            let parts = code.split_whitespace();
-            if parts.clone().count() != len || parts.clone().any(|p| p.len() > 6) {
-                continue;
-            }
-            if one {
-                single
-                    .entry(code.trim().into())
+            if let Some((word, code, count)) = readings.parse(row, one) {
+                dict.entry(code.split_whitespace().collect())
                     .or_default()
-                    .insert(word.chars().next().unwrap());
-            } else if !parts
-                .clone()
-                .zip(word.chars())
-                .all(|(k, c)| single.get(k).is_some_and(|v| v.contains(&c)))
-            {
-                continue;
+                    .push((word, count));
             }
-            dict.entry(if separated {
-                code.trim().to_owned()
-            } else {
-                parts.collect()
-            })
-            .or_default()
-            .push((word, f64::from(n.max(1))));
         }
     }
     let mut total = 0.;

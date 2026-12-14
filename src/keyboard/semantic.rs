@@ -402,6 +402,19 @@ fn mean(xs: &[f32]) -> f32 {
     xs.iter().sum::<f32>() / xs.len() as f32
 }
 
+fn supported_site(pos: &[usize], votes: u16, left: &[f32], right: &[f32]) -> Option<usize> {
+    let gain = |i: usize| right[i] - left[i];
+    (0..pos.len())
+        .filter(|&i| {
+            pos[i] < u16::BITS as usize
+                && votes & (1 << pos[i]) != 0
+                && right[i] >= 4.
+                && gain(i) >= 4.
+        })
+        .max_by(|&a, &b| gain(a).total_cmp(&gain(b)))
+        .map(|i| pos[i])
+}
+
 fn decide(choices: &mut Vec<Choice>, target: usize, pos: &[usize], logits: &[f32], margin: f32) {
     let (left, right) = logits.split_at(pos.len());
     let avg = [mean(left), mean(right)];
@@ -662,28 +675,46 @@ impl Model {
         margin: Option<f32>,
         hint: &str,
         decoder: &mut super::Decoder,
-    ) {
+        votes: u16,
+    ) -> bool {
         let (base, alt) = (&choices[0], &choices[target]);
         let Some(pos) = differences(base, alt, margin.is_some()) else {
-            return;
+            return false;
         };
         let margin = margin.unwrap_or_default();
         if margin < 0.3 && pos.len() > 2 {
-            return;
+            return false;
         }
         if let Some((pair, hidden)) = self.logits("", [base, alt], &pos, None) {
             let predicted = super::contrast::generate(&base.text, &alt.text, &pos, &pair, margin);
-            let original = predicted.as_ref().map(|_| base.text.clone());
+            let (left, right) = pair.split_at(pos.len());
+            let common = supported_site(&pos, votes, left, right).map(|j| {
+                let span = j * 3..j * 3 + 3;
+                let mut text = base.text.clone();
+                text.replace_range(span.clone(), &alt.text[span]);
+                text
+            });
+            let original = (common.is_some() || predicted.is_some()).then(|| base.text.clone());
             decide(choices, target, &pos, &pair, margin);
-            if let (Some(text), Some(previous)) = (predicted, original)
-                && choices[0].text == previous
+            if let (Some(text), Some(previous)) = (predicted, &original)
+                && choices[0].text == *previous
             {
                 super::contrast::choose(choices, text, hint, false);
             }
             super::contrast::expand(choices, hint, &pos, &pair, decoder, |i, ch| {
                 self.score_char(ch, &hidden.as_chunks::<D>().0[i])
             });
+            if let (Some(text), Some(previous)) = (common, original)
+                && choices[0].text == previous
+                && choices.iter().take(super::PAGE).any(|c| c.text == text)
+                && super::preserves_markers(&previous, &text)
+                && !super::sentence::drops_phrase(&previous, &text)
+            {
+                super::contrast::choose(choices, text, hint, false);
+            }
+            return left.iter().zip(right).all(|(a, b)| b >= a);
         }
+        false
     }
 
     pub fn promote(&self, prefix: &str, choices: &mut Vec<Choice>, n: usize) {
@@ -955,4 +986,13 @@ fn promote_only_when_both_decoders_support_the_whole_change() {
         decide(&mut choices, 1, &[2, 3], &[3., 3., 4., second], gap);
         assert_eq!(choices[0].text, target);
     }
+}
+
+#[test]
+fn a_single_site_needs_both_context_and_path_agreement() {
+    let pick = |votes| supported_site(&[1, 3, 5, 8], votes, &[1., 4., -2., 0.], &[6., 7., 3., 7.]);
+    assert_eq!(pick(0), None);
+    assert_eq!(pick(0b10_1000), None);
+    assert_eq!(pick(0b10_1010), Some(1));
+    assert_eq!(pick(u16::MAX), Some(8));
 }

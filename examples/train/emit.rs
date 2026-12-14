@@ -1,6 +1,6 @@
 use super::{
     fit::{self, Sample},
-    graph::{Words, lexicon},
+    packed::Words,
     student::{MAX, Row, State, Stats, Student},
 };
 use std::{
@@ -14,13 +14,6 @@ use std::{
 
 type Site = Vec<(char, Row)>;
 
-fn dictionary(dir: &Path) -> io::Result<(String, String)> {
-    Ok((
-        fs::read_to_string(dir.join("zi.dict.yaml"))?,
-        fs::read_to_string(dir.join("jichu.dict.yaml"))?,
-    ))
-}
-
 // Best complete path through each character, with the supplied syllable boundaries.
 fn lattice(dict: &Words, sounds: &[&str]) -> Vec<HashMap<char, f32>> {
     let n = sounds.len();
@@ -30,14 +23,9 @@ fn lattice(dict: &Words, sounds: &[&str]) -> Vec<HashMap<char, f32>> {
     right[n] = 0.;
     let mut edges = Vec::new();
     for i in 0..n {
-        let mut key = String::new();
         for j in i..n.min(i + 4) {
-            if j > i {
-                key.push(' ');
-            }
-            key.push_str(sounds[j]);
-            if let Some(words) = dict.get(&key) {
-                let best = words[0].1 as f32;
+            if let Some(words) = dict.get(&sounds[i..=j]) {
+                let best = words[0].score as f32;
                 left[j + 1] = left[j + 1].max(left[i] + best);
                 edges.push((i, j + 1, words));
             }
@@ -45,9 +33,9 @@ fn lattice(dict: &Words, sounds: &[&str]) -> Vec<HashMap<char, f32>> {
     }
     let mut options = vec![HashMap::<char, f32>::new(); n];
     for (i, end, words) in edges.into_iter().rev() {
-        right[i] = right[i].max(right[end] + words[0].1 as f32);
-        for &(word, score) in words {
-            let path = left[i] + score as f32 + right[end];
+        right[i] = right[i].max(right[end] + words[0].score as f32);
+        for word in words {
+            let path = left[i] + word.score as f32 + right[end];
             if !path.is_finite() {
                 continue;
             }
@@ -62,7 +50,12 @@ fn lattice(dict: &Words, sounds: &[&str]) -> Vec<HashMap<char, f32>> {
     options
 }
 
-fn features(dict: &Words, stats: &Stats, sound: &str, raw: &str) -> io::Result<Vec<Site>> {
+pub(super) fn features(
+    dict: &Words,
+    stats: &Stats,
+    sound: &str,
+    raw: &str,
+) -> io::Result<Vec<Site>> {
     let syllables: Vec<_> = sound.split_whitespace().collect();
     let n = syllables.len();
     let words: Vec<Vec<_>> = raw.split('|').map(|w| w.chars().collect()).collect();
@@ -73,7 +66,7 @@ fn features(dict: &Words, stats: &Stats, sound: &str, raw: &str) -> io::Result<V
         || words.len() > 8
         || words
             .iter()
-            .any(|w| w.len() != n || !w.iter().all(|c| ('㐀'..='鿿').contains(c)))
+            .any(|w| w.len() != n || !w.iter().all(|c| ('一'..='鿿').contains(c)))
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -138,10 +131,10 @@ fn features(dict: &Words, stats: &Stats, sound: &str, raw: &str) -> io::Result<V
 fn context(sites: &[Site]) -> Arc<[Row]> {
     sites.iter().map(|s| s[0].1).collect()
 }
-pub fn train(data: &str, dir: &Path, out: &Path) -> io::Result<()> {
-    let (chars, phrases) = dictionary(dir)?;
-    let dict = lexicon(&chars, &phrases, true);
-    let mut stats = fit::frequencies(dir)?;
+
+type Example<'a> = (&'a str, &'a str, &'a str, bool);
+
+pub(super) fn examples(data: &str) -> io::Result<Vec<Example<'_>>> {
     let mut rows = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for line in data.lines() {
@@ -151,16 +144,25 @@ pub fn train(data: &str, dir: &Path, out: &Path) -> io::Result<()> {
         };
         if !seen.insert(gold)
             || id.is_empty()
-            || !gold.chars().all(|c| ('㐀'..='鿿').contains(&c))
+            || !(4..=MAX).contains(&gold.chars().count())
+            || !gold.chars().all(|c| ('一'..='鿿').contains(&c))
             || gold.chars().count() != syllables.split_whitespace().count()
         {
             return Err(io::Error::other("重复原句或字音未对齐"));
         }
-        let learn = !id.ends_with('0');
+        rows.push((gold, syllables, raw, !id.ends_with('0')));
+    }
+    Ok(rows)
+}
+
+pub fn train(data: &str, dir: &Path, out: &Path) -> io::Result<()> {
+    let rows = examples(data)?;
+    let dict = Words::open(dir)?;
+    let mut stats = fit::frequencies(dir)?;
+    for &(gold, _, _, learn) in &rows {
         if learn {
             fit::update(&mut stats, gold, true);
         }
-        rows.push((gold, syllables, raw, learn));
     }
     let (mut train, mut valid) = (Vec::new(), Vec::new());
     for (gold, sound, words, learn) in rows {
@@ -201,7 +203,7 @@ pub fn train(data: &str, dir: &Path, out: &Path) -> io::Result<()> {
 
 type Scores = Vec<(char, f32)>;
 
-fn score(net: &Student, sites: &[Site]) -> Vec<Scores> {
+pub(super) fn score(net: &Student, sites: &[Site]) -> Vec<Scores> {
     let ctx = context(sites);
     let mut state = State::default();
     sites
@@ -344,8 +346,7 @@ pub fn predict(
     }
     let net = Student::open(model)?;
     let rerank = rerank.map(Student::open).transpose()?;
-    let (chars, phrases) = dictionary(dir)?;
-    let dict = lexicon(&chars, &phrases, true);
+    let dict = Words::open(dir)?;
     let mut output = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lines() {
         let line = line?;
@@ -406,12 +407,22 @@ mod tests {
     }
 
     #[test]
+    fn examples_cannot_cross_the_holdout_boundary() {
+        let held = "带我回家\tdai wo hui jia\t10\t带我回家";
+        let train = held.replace("10", "11");
+        assert!(!examples(held).unwrap()[0].3);
+        assert!(examples(&format!("{train}\n{held}")).is_err());
+        assert!(examples(&held.replace('带', "㐀")).is_err());
+        assert!(examples(&held.replace("dai ", "")).is_err());
+    }
+
+    #[test]
     fn a_new_character_requires_a_complete_path() {
-        let dict = lexicon(
-            "西\txī\t20\n安\tān\t17\n先\txiān\t14\n希\txī\t3",
-            "西安\txī ān\t900",
-            true,
-        );
+        let dict = Words::read([
+            "西\txī\t20\n安\tān\t17\n先\txiān\t14\n希\txī\t3".as_bytes(),
+            "西安\txī ān\t900".as_bytes(),
+        ])
+        .unwrap();
         let p = lattice(&dict, &["xi", "an"]);
         assert!(p[0][&'西'] > p[0][&'希']);
         assert!(!p[0].contains_key(&'先'));

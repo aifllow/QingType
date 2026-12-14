@@ -35,6 +35,7 @@ mod punctuation;
 mod timeline;
 
 pub use decode::{transcribe, worker};
+pub use evidence::uncertain_spelling;
 pub use punctuation::repair;
 
 const RATE: usize = 16_000;

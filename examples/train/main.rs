@@ -2,7 +2,9 @@ mod contrast;
 mod emit;
 mod fit;
 mod graph;
+mod packed;
 mod prepare;
+mod sequence;
 mod student;
 use qingyan::convert;
 #[path = "../../src/keyboard/ime.rs"]
@@ -16,6 +18,9 @@ use std::{
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [cmd, data, dir, chars, rank, mode @ ..] if cmd == "sequence" && mode.len() <= 1 => {
+            sequence::predict(Path::new(data), Path::new(dir), Path::new(chars), Path::new(rank), mode.first().map_or("full", String::as_str))?;
+        }
         [cmd, data, folder] if cmd == "contrast-fit" => contrast::train(&fs::read_to_string(data)?, Path::new(folder))?,
         [cmd, data] if cmd == "char-floor" => {
             let predictions=io::read_to_string(io::stdin().lock())?;
@@ -49,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         [cmd, dir] if cmd == "graph" => graph::run(Path::new(dir))?,
         [cmd] if cmd == "decode" => decode()?,
-        _ => return Err("用法　train contrast-fit 特征 输出目录 | prepare[-long] 词表目录 排除摘要 | graph 词表目录 | decode | fit 样本 词表目录 教师标注 输出目录 | evaluate 样本 模型 [校准集] | char-floor 验证集 | char-fit 样本 词表目录 输出目录 | char-decode 词表目录 逐字模型 [整句模型 [分差下限]]".into()),
+        _ => return Err("用法　train sequence 样本 词表目录 逐字模型 整句模型 [对照组] | contrast-fit 特征 输出目录 | prepare[-long] 词表目录 排除摘要 | graph 词表目录 | decode | fit 样本 词表目录 教师标注 输出目录 | evaluate 样本 模型 [校准集] | char-floor 验证集 | char-fit 样本 词表目录 输出目录 | char-decode 词表目录 逐字模型 [整句模型 [分差下限]]".into()),
     }
     Ok(())
 }

@@ -452,6 +452,8 @@ fn spelling_evidence_can_only_promote_compatible_words() {
         ("不能去", "能不去"),
         ("三张车票", "四张车票"),
         ("请确认", "请不确认"),
+        ("请勿开门", "清污开门"),
+        ("严禁烟火", "眼镜烟火"),
     ] {
         assert!(!preserves_markers(a, b));
     }

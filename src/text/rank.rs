@@ -224,6 +224,16 @@ pub fn english(s: &str) -> Vec<String> {
 
 impl Lexicon {
     pub fn decisions(&self, text: &str, readings: [&str; 3], protected: &[&str]) -> Vec<Decision> {
+        self.timed_decisions(text, readings, protected, |_| None)
+    }
+
+    pub(crate) fn timed_decisions<'a>(
+        &self,
+        text: &str,
+        readings: [&str; 3],
+        protected: &[&str],
+        align: impl Fn(&str) -> Option<[&'a str; 2]>,
+    ) -> Vec<Decision> {
         if self.index.words.is_empty() || !text.bytes().any(|b| b.is_ascii_alphabetic()) {
             return vec![];
         }
@@ -265,8 +275,8 @@ impl Lexicon {
             let candidates = self.index.neighbors(raw, &witnesses);
             let prefix = super::tail(&text[..m.start()], 16);
             let suffix = super::head(&text[m.end()..], 16);
-            let proposal = |name: &str, count: usize| {
-                let (standard, weight) = self.index.word(name).unwrap();
+            let proposal = |name: &str, count: usize, witnesses: [&str; 3]| {
+                let (standard, weight) = self.index.word(name).unwrap_or((name, 0));
                 let common = raw
                     .bytes()
                     .zip(name.bytes())
@@ -309,7 +319,7 @@ impl Lexicon {
                 {
                     continue;
                 }
-                options.push(proposal(name, candidates.len()));
+                options.push(proposal(name, candidates.len(), witnesses));
             }
             let fallback = if heard.iter().filter(|w| *w == raw).nth(1).is_some() {
                 None
@@ -341,7 +351,13 @@ impl Lexicon {
                             return None;
                         }
                         let word = recovery::interior(self, m.as_str(), protected)?;
-                        recovery::restore(m.as_str(), proposal(word, 1))
+                        recovery::restore(m.as_str(), proposal(word, 1, witnesses))
+                    })
+                    .or_else(|| {
+                        let [a, b] = align(m.as_str())?;
+                        recovery::aligned(m.as_str(), [a, b], protected, &heard, |s, n| {
+                            proposal(s, n, [a, witnesses[1], b])
+                        })
                     })
             };
             if !options.is_empty() || fallback.is_some() {
@@ -424,6 +440,36 @@ mod tests {
             }
             .rewrite(&mut text, &choices);
             assert_eq!(text, expected);
+        }
+    }
+
+    #[test]
+    fn time_aligned_rivals_respect_the_original_and_literal_text() {
+        let dict = lexicon::current();
+        let run = |text: &str, reserved: &[&str], timed: bool| {
+            let votes = dict.timed_decisions(text, ["discus", "", "discuss"], reserved, |_| {
+                timed.then_some(["discus", "discuss"])
+            });
+            let mut out = text.to_string();
+            dict.model.as_ref().unwrap().rewrite(&mut out, &votes);
+            out
+        };
+        if terms::ENGLISH.words.contains("discus") && terms::ENGLISH.words.contains("discuss") {
+            assert_eq!(run("dicus", &[], true), "discuss");
+        }
+        assert_eq!(run("dicus", &[], false), "dicus");
+        for protected in ["dicus", "discus", "discuss"] {
+            assert_eq!(run("dicus", &[protected], true), "dicus");
+        }
+        for text in [
+            "discus",
+            "DICUS",
+            "diCus",
+            "dicus.py",
+            "“dicus”",
+            "dicus dicus",
+        ] {
+            assert_eq!(run(text, &[], true), text);
         }
     }
 

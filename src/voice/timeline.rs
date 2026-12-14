@@ -68,6 +68,27 @@ fn han(s: &Stamp) -> bool {
     rx!(r"^\p{Han}$").is_match(&s.0)
 }
 
+pub(super) fn rivals<'a>(tracks: &'a [Track], raw: &str) -> Option<[&'a str; 2]> {
+    let [base, alt, live, ..] = tracks else {
+        return None;
+    };
+    let mut occurrences = base.0.iter().filter(|s| s.0 == raw);
+    let word = occurrences.next()?;
+    if word.1 >= word.2 || occurrences.next().is_some() {
+        return None;
+    }
+    let matching = |track: &'a Track, delay, tolerance| {
+        let mut near = track.0.iter().filter(|s| {
+            s.0.is_ascii()
+                && s.1.abs_diff(word.1.saturating_add(delay)) <= tolerance
+                && s.2.abs_diff(word.2.saturating_add(delay)) <= tolerance.max(180)
+        });
+        let one = near.next()?;
+        near.next().is_none().then_some(one.0.as_str())
+    };
+    Some([matching(alt, 0, 120)?, matching(live, 280, 240)?])
+}
+
 fn clipped(old: &str, full: &str, heard: &str) -> bool {
     full.starts_with(old)
         && heard.starts_with(old)
@@ -289,6 +310,28 @@ mod tests {
         let mut text = s.to_owned();
         restore(&mut text, tracks, reserved);
         text
+    }
+
+    #[test]
+    fn rivals_need_a_unique_source_and_matching_start_and_end() {
+        let mut tracks = [
+            track("di|cus", &[500, 800]),
+            track("dis|cus", &[500, 800]),
+            track("DIS|CUSS", &[780, 1100]),
+        ];
+        assert_eq!(rivals(&tracks, "dicus"), Some(["discus", "discuss"]));
+        assert_eq!(rivals(&tracks[..2], "dicus"), None);
+        for bad in [
+            track("dis|cuss", &[780, 1600]),
+            track("dis|cuss", &[260, 950]),
+            track("discuss| |discus", &[900, 910, 950]),
+        ] {
+            tracks[2] = bad;
+            assert_eq!(rivals(&tracks, "dicus"), None);
+        }
+        tracks[2] = track("DIS|CUSS", &[780, 1100]);
+        tracks[0] = track("di|cus| |dicus", &[500, 800, 850, 1400]);
+        assert_eq!(rivals(&tracks, "dicus"), None);
     }
 
     #[test]

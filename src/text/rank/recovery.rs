@@ -200,6 +200,55 @@ pub(super) fn restore(raw: &str, choice: Proposal) -> Option<String> {
     (index == 1 && p >= 0.70).then_some(choice.name)
 }
 
+pub(super) fn aligned(
+    raw: &str,
+    arcs: [&str; 2],
+    reserved: &[&str],
+    heard: &[String],
+    proposal: impl Fn(&str, usize) -> Proposal,
+) -> Option<String> {
+    let guarded = |w: &str| {
+        terms::protected_english(w, reserved)
+            || matches!(w, "nothing" | "nobody" | "nowhere" | "neither" | "nor")
+            || terms::ENGLISH.acronyms.contains(w)
+            || terms::ENGLISH.names.contains(w)
+    };
+    if guarded(raw) || raw.len() > 24 || !raw.bytes().all(|c| c.is_ascii_lowercase()) {
+        return None;
+    }
+    let disputed = arcs[0] != arcs[1];
+    if disputed && arcs.contains(&raw) && raw.len() < 6 {
+        return None;
+    }
+    let count = 1 + usize::from(disputed && !arcs.contains(&raw));
+    let mut choices = Vec::with_capacity(count);
+    for (i, &word) in arcs.iter().enumerate() {
+        if raw == word || arcs[..i].contains(&word) {
+            continue;
+        }
+        if disputed && word.starts_with(raw)
+            || guarded(word)
+            || !terms::ENGLISH.words.contains(word)
+            || heard.iter().any(|w| w == word)
+            || word.len() > 24
+            || raw.len().abs_diff(word.len()) > 4
+        {
+            return None;
+        }
+        let option = proposal(word, count);
+        if option.name != word || features(raw, &option)[21] < 0.70 {
+            return None;
+        }
+        choices.push(option);
+    }
+    if choices.is_empty() {
+        return None;
+    }
+    let (i, p) = NET.predict(raw, &choices);
+    (p >= 0.70).then_some(())?;
+    Some(choices.swap_remove(i.checked_sub(1)?).name)
+}
+
 pub(super) fn choose(
     raw: &str,
     choices: &[Proposal],

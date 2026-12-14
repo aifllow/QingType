@@ -63,9 +63,12 @@ fn keep_native(primary: &str, first: &str, second: Option<&str>, n: usize, margi
 pub(super) fn drops_phrase(primary: &str, first: &str) -> bool {
     static PHRASES: LazyLock<Vec<&str>> =
         LazyLock::new(|| super::pinyin::phrases().map(|(word, _, _)| word).collect());
-    PHRASES
-        .iter()
-        .any(|w| primary.contains(w) && !first.contains(w))
+    PHRASES.iter().any(|&w| {
+        primary.contains(w)
+            && primary
+                .match_indices(w)
+                .any(|(i, _)| first.get(i..i + w.len()) != Some(w))
+    })
 }
 
 const WINDOW: usize = 16;
@@ -80,6 +83,118 @@ fn window(hint: &str) -> String {
 
 fn aligned(sound: &str, raw: &str, n: usize) -> bool {
     sound.split('\'').count() == n && sound.bytes().filter(|b| *b != b'\'').eq(raw.bytes())
+}
+
+fn agreement<'a>(mut paths: impl Iterator<Item = &'a str>) -> u16 {
+    let mut seen = [""; PAGE];
+    let mut mask = 0;
+    for i in 0..PAGE {
+        let Some(path) = paths.next() else { return 0 };
+        if seen[..i].contains(&path) || i > 0 && seen[0].len() != path.len() {
+            return 0;
+        }
+        seen[i] = path;
+    }
+    let units = seen.map(|s| s.as_bytes().as_chunks::<3>().0);
+    for (j, unit) in units[0].iter().take(WINDOW).enumerate() {
+        if units[1..].iter().all(|row| row[j] == *unit) {
+            mask |= 1 << j;
+        }
+    }
+    mask
+}
+
+// The character model handles isolated disagreements. Require a full beam for adjacent ones.
+fn complete_spans(base: &str, paths: &[&str], margin: f32) -> Option<String> {
+    if paths.len() < PAGE
+        || !margin.is_finite()
+        || margin < 0.90
+        || !han(base)
+        || paths[..PAGE]
+            .iter()
+            .any(|v| v.len() != base.len() || !han(v))
+    {
+        return None;
+    }
+    let width = '字'.len_utf8();
+    let lead = paths[0];
+    let agrees = |i: usize| {
+        let piece = i * width..(i + 1) * width;
+        base[piece.clone()] != lead[piece.clone()]
+            && paths[1..PAGE]
+                .iter()
+                .all(|p| p[piece.clone()] == lead[piece.clone()])
+    };
+    let mut proposed = None;
+    let n = base.len() / width;
+    for j in 1..n {
+        if agrees(j - 1) && agrees(j) {
+            let span = (j - 1) * width..(j + 1) * width;
+            proposed
+                .get_or_insert_with(|| base.to_owned())
+                .replace_range(span.clone(), &lead[span]);
+        }
+    }
+    proposed.filter(|text| super::preserves_markers(base, text))
+}
+
+fn merge_paths(choices: &mut Vec<Choice>, hint: &str, paths: &[&str], margin: f32, promote: bool) {
+    let top = &choices[0];
+    let mode = top.mode;
+    if paths.is_empty()
+        || choices.len() <= PAGE
+        || choices
+            .iter()
+            .take(PAGE)
+            .any(|c| !c.contextual.is_empty() || c.mode != mode || c.shared)
+    {
+        return;
+    }
+    if promote
+        && choices.iter().take(PAGE).all(|c| c.corrected.is_empty())
+        && let Some(text) = complete_spans(&top.text, paths, margin)
+        && !drops_phrase(&top.text, &text)
+    {
+        super::contrast::choose(choices, text, hint, true);
+        return;
+    }
+    let mut slot = choices
+        .iter()
+        .take(PAGE)
+        .rposition(|c| !c.corrected.is_empty())
+        .map_or(3, |j| (j + 1).max(3));
+    if slot < PAGE && paths.contains(&choices[slot].text.as_str()) {
+        slot += 1;
+    }
+    for text in paths {
+        if slot >= PAGE {
+            break;
+        }
+        if let Some(i) = choices.iter().position(|c| c.text == *text)
+            && i >= slot
+            && choices[i].mode == mode
+            && !choices[i].shared
+            && choices[i].corrected.is_empty()
+            && !choices[i].alternate_split
+            && choices[i].contextual.is_empty()
+        {
+            if i > slot && slot + 1 == PAGE && margin < 0.5 {
+                let distance = |s: &str| {
+                    choices[0]
+                        .text
+                        .chars()
+                        .zip(s.chars())
+                        .filter(|(a, b)| a != b)
+                        .count()
+                };
+                if distance(text) >= distance(&choices[slot].text) {
+                    break;
+                }
+            }
+            choices[slot..=i].rotate_right(1);
+            slot += 1;
+        }
+    }
 }
 
 impl Sentences {
@@ -118,6 +233,8 @@ impl Sentences {
         let mut backups = Vec::new();
         let mut next_page = Vec::new();
         let mut paths = self.decode(code, &mut buf).peekable();
+        let eligible = uer.is_some() && n <= WINDOW;
+        let mut candidates = Vec::new();
         let mut fixed = [0; 1024];
         // Compare scores within the original split when a rival boundary wins.
         let original = if resplit
@@ -128,6 +245,7 @@ impl Sentences {
         } else {
             None
         };
+        let mut unanimous = original.is_none();
         for (index, (text, sound)) in original.into_iter().chain(paths).enumerate() {
             let alternate = sound != canonical;
             if !han(text)
@@ -158,6 +276,10 @@ impl Sentences {
                 }
                 continue;
             }
+            if eligible && candidates.len() < PAGE && !candidates.contains(&text) {
+                unanimous &= index == candidates.len();
+                candidates.push(text);
+            }
             let found = choices.iter().position(|c| c.text == full);
             let target = found.unwrap_or(pos);
             if found.is_none() {
@@ -171,13 +293,23 @@ impl Sentences {
             if index == 0 && n <= WINDOW && (1..PAGE).contains(&target) {
                 review = Some(target);
             }
-            if pos == PAGE && (n > WINDOW || next_page.len() == 3) {
+            if pos == PAGE
+                && (n > WINDOW || next_page.len() >= 3 && (!eligible || candidates.len() == PAGE))
+            {
                 break;
             }
         }
-        if let (Some((model, decoder)), Some(index)) = (uer, review) {
-            model.review(choices, index, Some(self.margin), hint, decoder);
-        }
+        let before_review = review.map(|_| choices[0].text.clone());
+        let supported = if let (Some((model, decoder)), Some(index)) = (uer, review) {
+            let votes = if unanimous {
+                agreement(candidates.iter().copied())
+            } else {
+                0
+            };
+            model.review(choices, index, Some(self.margin), hint, decoder, votes)
+        } else {
+            false
+        };
         // Alternate boundaries and restored digits require explicit selection.
         for choice in backups {
             if !choices.iter().any(|c| c.text == choice.text) {
@@ -195,12 +327,26 @@ impl Sentences {
                 choices.insert(slot, choice);
             }
         }
+        if eligible && before_review.is_none_or(|old| choices[0].text == old) {
+            merge_paths(
+                choices,
+                hint,
+                &candidates,
+                self.margin,
+                unanimous && supported,
+            );
+        }
     }
 
-    pub fn combine(&mut self, raw: &str, r: &mut Reading, neural: bool) -> (bool, Option<f32>) {
+    pub fn combine(
+        &mut self,
+        raw: &str,
+        r: &mut Reading,
+        neural: bool,
+    ) -> (bool, Option<f32>, u16) {
         let n = r.hint.split_whitespace().count();
         if !(4..=12).contains(&n) || r.choices[0].text.chars().count() != n {
-            return (false, None);
+            return (false, None, 0);
         }
         let canonical = r.hint.replace(' ', "'");
         let code = if r.mode == Mode::Full {
@@ -229,7 +375,7 @@ impl Sentences {
             }
         }
         let Some(&(first, alternate)) = lines.first() else {
-            return (false, None);
+            return (false, None, 0);
         };
         let primary = &r.choices[0].text;
         let agreed = first == primary;
@@ -258,7 +404,12 @@ impl Sentences {
             r.choices.insert(next.min(r.choices.len()), choice);
             next = (next + 1).max(2);
         }
-        (agreed && n > 4, lead.filter(|_| !alternate))
+        let votes = if keep && !agreed && lead.is_some() && n >= 10 {
+            agreement(lines.iter().take_while(|l| !l.1).map(|l| l.0))
+        } else {
+            0
+        };
+        (agreed && n > 4, lead.filter(|_| !alternate), votes)
     }
 }
 
@@ -412,4 +563,71 @@ fn a_long_resplit_consumes_exact_keys_and_preserves_the_original() {
             split
         );
     }
+}
+
+#[test]
+fn consensus_cannot_remove_a_prohibition() {
+    assert!(drops_phrase(
+        "请核实附件和附件里的日期",
+        "请核实福建和附件里的日期"
+    ));
+    let paths = ["清污作业时打开这个电源开关"; PAGE];
+    assert_eq!(
+        complete_spans("请勿作业时打开这个电源开关", &paths, 1.),
+        None
+    );
+}
+
+#[test]
+fn adjacent_changes_need_strong_context_and_all_paths() {
+    let base = "每份福建已收到";
+    let mut paths = [
+        "每份附件已收到",
+        "每份附件已收道",
+        "每份附件已收倒",
+        "每份附件已手到",
+        "每份附件以收到",
+    ];
+    assert_eq!(
+        complete_spans(base, &paths, 1.).as_deref(),
+        Some("每份附件已收到")
+    );
+    assert_eq!(complete_spans(base, &paths[..4], 1.), None);
+    assert_eq!(complete_spans(base, &paths, 0.5), None);
+    assert_eq!(complete_spans("每份福件已收到", &paths, 1.), None);
+    paths[4] = "每份福件已收到";
+    assert_eq!(complete_spans(base, &paths, 1.), None);
+    paths[4] = "缺字";
+    assert_eq!(complete_spans(base, &paths, 1.), None);
+}
+
+#[test]
+fn restore_full_paths_without_losing_explicit_choices() {
+    let mut choices = ["首选", "次选", "纠正", "保留", "原文", "补回", "备选"]
+        .map(|v| Choice::new(v.into(), Mode::Full))
+        .to_vec();
+    choices[2].corrected = "jiuzheng".into();
+    choices[5].shared = true;
+    merge_paths(&mut choices, "", &["补回", "备选", "保留"], 1., false);
+    assert_eq!(
+        choices.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+        ["首选", "次选", "纠正", "保留", "备选", "原文", "补回"]
+    );
+}
+
+#[test]
+fn a_vote_requires_five_distinct_paths() {
+    let paths = ["附件里", "福建里", "附建里", "附健里", "附箭里"];
+    assert_eq!(agreement(paths.into_iter()), 4);
+    assert_eq!(agreement(paths.into_iter().take(4)), 0);
+    assert_eq!(agreement(["附件里"; PAGE].into_iter()), 0);
+}
+
+#[test]
+fn a_tied_beam_preserves_the_closer_fifth_choice() {
+    let mut choices = ["首选", "次选", "三选", "四选", "五选", "备份"]
+        .map(|v| Choice::new(v.into(), Mode::Full))
+        .to_vec();
+    merge_paths(&mut choices, "", &["四选", "备份"], 0., false);
+    assert_eq!(choices[4].text, "五选");
 }

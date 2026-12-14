@@ -1,3 +1,5 @@
+#[path = "voice_path/risk.rs"]
+mod risk;
 use serde::Deserialize;
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
@@ -262,10 +264,15 @@ fn anchor(w: &str) -> bool {
 fn valid(arcs: &[Arc]) -> bool {
     let mut previous = None;
     let mut count = 0;
+    let mut ids = std::collections::HashSet::new();
     arcs.len() <= MAX
         && arcs.is_sorted_by_key(|a| a.2)
         && arcs.iter().all(|Arc(w, l, r, x)| {
-            if l > r || x.len() != FEATURES || !x.iter().all(|v| v.is_finite()) {
+            if l > r
+                || x.len() != FEATURES
+                || !x.iter().all(|v| v.is_finite())
+                || !ids.insert((w, l, r))
+            {
                 return false;
             }
             if anchor(w) {
@@ -354,6 +361,48 @@ fn lattice(arcs: &[Arc], scores: &[f32], cost: f32, width: usize) -> Vec<usize> 
     }
     selected.sort_unstable();
     selected
+}
+
+fn marginals(arcs: &[Arc], scores: &[f32]) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
+    // A blocked interval must earn its own boundary review, never vote for another span.
+    let forbidden = blocked(arcs);
+    let free: Vec<_> = (0..arcs.len()).filter(|&i| !forbidden[i]).collect();
+    let graph: Vec<_> = free
+        .iter()
+        .map(|&i| {
+            let a = &arcs[i];
+            let p = f64::from(scores[i]).clamp(1e-9, 1. - 1e-9);
+            (a.1, a.2, false, 0., (p / (1. - p)).ln())
+        })
+        .collect();
+    let (_, p) = risk::objective(&graph, 1.)?;
+    // Share mass only among mutually exclusive spellings of one occurrence.
+    let mut order: Vec<_> = (0..free.len()).collect();
+    order.sort_by(|&i, &j| p[j].total_cmp(&p[i]));
+    let mut used = vec![false; free.len()];
+    let mut support = scores.to_vec();
+    for i in order {
+        if used[i] {
+            continue;
+        }
+        let Arc(word, l, r, _) = &arcs[free[i]];
+        let t = l + (r - l) / 2;
+        let group = |j: usize| {
+            let a = &arcs[free[j]];
+            &a.0 == word && a.1 <= t && t <= a.2
+        };
+        let total: f64 = (0..p.len())
+            .filter(|&j| !used[j] && group(j))
+            .map(|j| p[j])
+            .sum();
+        for (j, taken) in used.iter_mut().enumerate() {
+            if !*taken && group(j) {
+                *taken = true;
+                support[free[j]] = total.min(1.) as f32;
+            }
+        }
+    }
+    Ok(support)
 }
 
 fn resolve_boundary(arcs: &[Arc], scores: &[f32], cost: f32, picks: &mut [usize]) {
@@ -453,7 +502,7 @@ fn coverage(path: &str) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let name = args.next().ok_or(
-        "用法  voice_path model.json cost [--joint|--dynamic|--lattice N] [frames.jsonl] < arcs.jsonl",
+        "用法  voice_path model.json cost [--joint|--dynamic|--posterior|--lattice N] [frames.jsonl] < arcs.jsonl",
     )?;
     if name == "--coverage" {
         let refs = args.next().ok_or("缺少参考词文件")?;
@@ -477,8 +526,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let dynamic = match mode.as_deref() {
         None | Some("--joint" | "--lattice") => false,
-        Some("--dynamic") => true,
-        _ => return Err("仅支持 --joint、--dynamic 或 --lattice".into()),
+        Some("--dynamic" | "--posterior") => true,
+        _ => return Err("仅支持 --joint、--dynamic、--posterior 或 --lattice".into()),
     };
     let mut input = match (model.acoustic.is_some(), args.next()) {
         (true, Some(path)) if joint => Some(io::BufReader::new(std::fs::File::open(path)?).lines()),
@@ -513,6 +562,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !scores.iter().all(|x| x.is_finite()) {
             return Err("无效分数".into());
         }
+        let scores = if mode.as_deref() == Some("--posterior") {
+            marginals(&arcs, &scores)?
+        } else {
+            scores
+        };
         if let Some(n) = width {
             let kept: Vec<_> = lattice(&arcs, &scores, cost, n)
                 .into_iter()
@@ -555,6 +609,30 @@ mod tests {
     use super::*;
     fn arc(w: &str, a: u32, b: u32) -> Arc {
         Arc(w.into(), a, b, vec![0.; FEATURES])
+    }
+
+    #[test]
+    fn blocked_word_cannot_lend_its_score_across_a_negation() {
+        let arcs = [arc("不", 0, 0), arc("foo", 0, 6), arc("foo", 3, 6)];
+        let p = marginals(&arcs, &[0.5, 0.99, 0.01]).unwrap();
+        assert_eq!(protected_path(&arcs, &p, 0.5), [0]);
+        assert_eq!(p, [0.5, 0.99, 0.01]);
+    }
+
+    #[test]
+    fn one_wide_arc_cannot_support_two_repetitions() {
+        let arcs = [arc("x", 0, 0), arc("x", 0, 2), arc("x", 2, 2)];
+        let p = marginals(&arcs, &[0.1, 0.9, 0.1]).unwrap();
+        assert_eq!(path(&arcs, &p, 0.2), [1]);
+        let p = marginals(&arcs, &[0.8, 0.1, 0.8]).unwrap();
+        assert_eq!(path(&arcs, &p, 0.2), [0, 2]);
+    }
+
+    #[test]
+    fn exclusive_timings_share_word_mass_without_duplicate_votes() {
+        let arcs = [arc("x", 0, 2), arc("x", 1, 2), arc("y", 1, 3)];
+        let p = marginals(&arcs, &[0.5; 3]).unwrap();
+        assert_eq!(p, [0.5, 0.5, 0.25]);
     }
 
     #[test]
@@ -699,6 +777,7 @@ mod tests {
     fn reject_invalid_ranges_and_model_input() {
         assert!(valid(&[]));
         assert!(!valid(&[arc("a", 2, 1)]));
+        assert!(!valid(&[arc("a", 2, 3), arc("a", 2, 3)]));
         assert!(!valid(&[arc("a", 2, 3), arc("b", 0, 1)]));
         assert!(!valid(&[Arc("abc".into(), 0, 1, vec![])]));
     }

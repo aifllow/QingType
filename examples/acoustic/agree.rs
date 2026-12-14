@@ -80,14 +80,14 @@ fn proposal(a: &[Pick], b: &[Pick], counts: &Counts) -> Option<(f32, String)> {
     Some((confidence, words.join(" ")))
 }
 
-fn reconcile(text: &mut String, tracks: [&[Pick]; 2], counts: &Counts, align: bool) {
+fn reconcile(text: &mut String, tracks: [&[Pick]; 2], counts: &Counts, align: bool) -> bool {
     static UNITS: LazyLock<Regex> = LazyLock::new(|| Regex::new("[㐀-鿿0-9]|[a-zA-Z]+").unwrap());
     if text.len() > 2048
         || text.contains(['@', '/', '`', '_', '#', '+', '-', '.', '\\', '\''])
         || text.contains(['「', '」', '“', '”', '‘', '’', '『', '』', '"'])
         || sensitive(text)
     {
-        return;
+        return false;
     }
     let tokens: Vec<_> = UNITS.find_iter(text).collect();
     let word = |i| tokens.get(i).map(|m: &regex::Match| m.as_str());
@@ -156,27 +156,51 @@ fn reconcile(text: &mut String, tracks: [&[Pick]; 2], counts: &Counts, align: bo
     if let Some((_, range, new)) = choose(false).or_else(|| if align { choose(true) } else { None })
     {
         text.replace_range(range, &new);
+        return true;
+    }
+    false
+}
+
+fn cascade(
+    text: &mut String,
+    a: &[Pick],
+    b: &[Pick],
+    learned: Option<&[Pick]>,
+    counts: &Counts,
+    align: bool,
+) {
+    if !reconcile(text, [a, b], counts, align)
+        && let Some(c) = learned
+    {
+        reconcile(text, [b, c], counts, true);
     }
 }
 
-pub(crate) fn run(words: &Path, frames: &Path, align: bool) -> Result<()> {
+pub(crate) fn run(words: &Path, frames: &Path, learned: Option<&Path>, align: bool) -> Result<()> {
     let counts = Counts::load(Path::new("-"), false)?;
     let mut words = BufReader::new(File::open(words)?);
     let mut frames = BufReader::new(File::open(frames)?);
+    let mut learned = learned.map(File::open).transpose()?.map(BufReader::new);
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut times = vec![];
     for line in io::stdin().lock().lines() {
         let (id, mut text): (String, String) = serde_json::from_str(&line?)?;
         let a = read(&mut words, &id)?;
         let b = read(&mut frames, &id)?;
+        let c = learned.as_mut().map(|f| read(f, &id)).transpose()?;
         let start = Instant::now();
-        reconcile(&mut text, [&a, &b], &counts, align);
+        cascade(&mut text, &a, &b, c.as_deref(), &counts, align);
         times.push(start.elapsed().as_micros());
         serde_json::to_writer(&mut out, &(id, text))?;
         writeln!(out)?;
     }
-    if !words.fill_buf()?.is_empty() || !frames.fill_buf()?.is_empty() {
-        return Err("路径条数与成稿不一致".into());
+    for input in [&mut words, &mut frames]
+        .into_iter()
+        .chain(learned.as_mut())
+    {
+        if !input.fill_buf()?.is_empty() {
+            return Err("路径条数与成稿不一致".into());
+        }
     }
     super::super::timing(times);
     Ok(out.flush()?)
@@ -191,6 +215,24 @@ mod tests {
             .map(|(i, w)| (w.to_owned(), i as u32, i as u32, 0.8))
             .collect()
     }
+    #[test]
+    fn a_second_vote_can_fill_a_gap_but_cannot_replace_the_first_edit() {
+        let mut counts = Counts::default();
+        counts.lower.extend(["meeting".into(), "review".into()]);
+        let draft = "去 meing 吧 再 revie 一 次";
+        let cross = picks("去 meeting 吧 再 revie 一 次");
+        let old = picks("去 meeting 吧 再 review 一 次");
+        let new = picks("去 meing 吧 再 review 一 次");
+        let mut text = draft.to_owned();
+        cascade(&mut text, &[], &old, Some(&new), &counts, true);
+        assert_eq!(text, "去 meing 吧 再 review 一 次");
+        cascade(&mut text, &cross, &old, Some(&new), &counts, true);
+        assert_eq!(text, "去 meeting 吧 再 review 一 次");
+        let mut text = draft.to_owned();
+        cascade(&mut text, &cross, &old, Some(&new), &counts, true);
+        assert_eq!(text, "去 meeting 吧 再 revie 一 次");
+    }
+
     #[test]
     fn alignment_requires_unique_anchors_and_the_same_frames() {
         let mut counts = Counts::default();

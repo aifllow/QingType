@@ -6,7 +6,9 @@
 use std::io::{self, ErrorKind, Read, Write};
 
 const INPUT: usize = 560 * 4;
-const OUTPUT: usize = 512 * 2 + 2 * 12 * 8;
+const HIDDEN: usize = 512 * 2;
+const TRACK: usize = 12 * 8;
+const OUTPUT: usize = HIDDEN + 2 * TRACK;
 const PAD: usize = 17;
 const MAX: usize = 384;
 const LAST: u32 = 1 << 31;
@@ -39,7 +41,7 @@ impl Cache {
         &mut self,
         packet: &[u8],
         last: bool,
-        mut infer: impl FnMut(&[u8], &mut [u8]) -> io::Result<()>,
+        mut infer: impl FnMut(&[u8], &[u8], &mut [u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         let n = self.encoded.len() / OUTPUT + self.features.len() / INPUT - self.history;
         if !packet.len().is_multiple_of(INPUT) || n + packet.len() / INPUT > MAX {
@@ -58,7 +60,8 @@ impl Cache {
                 break;
             };
             let mut block = vec![0; stop * OUTPUT];
-            infer(&self.features[..stop * INPUT], &mut block)?;
+            let prefix = &self.encoded[self.encoded.len() - self.history * OUTPUT..];
+            infer(&self.features[..stop * INPUT], prefix, &mut block)?;
             self.encoded
                 .extend_from_slice(&block[self.history * OUTPUT..cut * OUTPUT]);
             self.history = self.left.min(cut);
@@ -66,6 +69,43 @@ impl Cache {
         }
         Ok(())
     }
+}
+
+fn tail(
+    input: &mut impl Read,
+    out: &mut impl Write,
+    tokens: &[String],
+    prefix: &[u8],
+    block: &mut [u8],
+) -> io::Result<()> {
+    let prefix = prefix.as_chunks::<OUTPUT>().0;
+    let frames = block.as_chunks_mut::<OUTPUT>().0;
+    for frame in frames.iter_mut() {
+        input.read_exact(&mut frame[..HIDDEN + TRACK])?;
+    }
+    let mut draft = String::new();
+    let mut last = 0;
+    for frame in prefix.iter().chain(&frames[prefix.len()..]) {
+        let token = u32::from_le_bytes(frame[HIDDEN..HIDDEN + 4].try_into().unwrap()) as usize;
+        if token != 0 && token != last {
+            draft.push_str(tokens.get(token).ok_or(ErrorKind::InvalidData)?);
+        }
+        last = token;
+    }
+    let review = qingyan::voice::uncertain_spelling(&draft);
+    out.write_all(&u32::from(review).to_le_bytes())?;
+    out.flush()?;
+    for frame in frames {
+        let english = &mut frame[HIDDEN + TRACK..];
+        if review {
+            input.read_exact(english)?;
+        } else {
+            for pair in english[8..].as_chunks_mut::<8>().0 {
+                pair[4..].copy_from_slice(&f32::NEG_INFINITY.to_le_bytes());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn main() -> io::Result<()> {
@@ -76,6 +116,22 @@ fn main() -> io::Result<()> {
             .ok_or(ErrorKind::InvalidInput)
     };
     let mut cache = Cache::new(number()?, number()?, number()?)?;
+    let tokens = args
+        .next()
+        .map(|file| {
+            std::fs::read_to_string(file)?
+                .lines()
+                .enumerate()
+                .map(|(i, line)| {
+                    let (word, id) = line.rsplit_once(' ').ok_or(ErrorKind::InvalidData)?;
+                    if id.parse::<usize>().ok() != Some(i) {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    Ok(word.replace('▁', " "))
+                })
+                .collect::<io::Result<Vec<_>>>()
+        })
+        .transpose()?;
     let (mut input, mut out) = (io::stdin().lock(), io::stdout().lock());
     let mut size = [0; 4];
     loop {
@@ -91,11 +147,15 @@ fn main() -> io::Result<()> {
         }
         let mut packet = vec![0; n * INPUT];
         input.read_exact(&mut packet)?;
-        cache.push(&packet, last, |x, y| {
+        cache.push(&packet, last, |x, prefix, y| {
             out.write_all(&((x.len() / INPUT) as u32).to_le_bytes())?;
             out.write_all(x)?;
             out.flush()?;
-            input.read_exact(y)
+            if last && let Some(ref tokens) = tokens {
+                tail(&mut input, &mut out, tokens, prefix, y)
+            } else {
+                input.read_exact(y)
+            }
         })?;
         out.write_all(&0u32.to_le_bytes())?;
         if last {
@@ -112,20 +172,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_an_unresolved_tail_requests_english() {
+        let tokens = ["", "Git", "kt", "Hub"].map(String::from);
+        for (id, review) in [(1u32, false), (2, true)] {
+            let mut prefix = vec![0; OUTPUT];
+            prefix[HIDDEN..HIDDEN + 4].copy_from_slice(&id.to_le_bytes());
+            let mut block = vec![0; OUTPUT * 2];
+            let mut auto = vec![0; (HIDDEN + TRACK) * 2];
+            auto[HIDDEN + TRACK + HIDDEN] = 3;
+            let mut input = auto.as_slice().chain(&[7u8; 2 * TRACK][..]);
+            let mut reply = Vec::new();
+            tail(&mut input, &mut reply, &tokens, &prefix, &mut block).unwrap();
+            assert_eq!(reply, u32::from(review).to_le_bytes());
+            let english = &block[HIDDEN + TRACK..OUTPUT];
+            if review {
+                assert_eq!(english, &[7; TRACK]);
+            } else {
+                assert_eq!(&english[..8], &[0; 8]);
+                assert_eq!(&english[12..16], &f32::NEG_INFINITY.to_le_bytes());
+            }
+        }
+    }
+
+    #[test]
     fn last_packet_reuses_the_committed_prefix() {
         let mut cache = Cache::new(32, 18, 12).unwrap();
         let mut first = vec![0; 61 * INPUT];
         first[31 * INPUT] = 7;
         cache
-            .push(&first, false, |_, y| {
+            .push(&first, false, |_, _, y| {
                 y.fill(1);
                 Ok(())
             })
             .unwrap();
         assert_eq!(cache.encoded.len(), 49 * OUTPUT);
         cache
-            .push(&vec![0; PAD * INPUT], true, |x, y| {
+            .push(&vec![0; PAD * INPUT], true, |x, prefix, y| {
                 assert_eq!(x.len(), (18 + 12 + PAD) * INPUT);
+                assert_eq!(prefix.len(), 18 * OUTPUT);
                 assert_eq!(x[0], 7);
                 y.fill(2);
                 Ok(())
@@ -145,7 +229,7 @@ mod tests {
         for bytes in [1, (MAX + 1) * INPUT] {
             assert!(
                 cache
-                    .push(&vec![0; bytes], true, |_, _| unreachable!())
+                    .push(&vec![0; bytes], true, |_, _, _| unreachable!())
                     .is_err()
             );
         }
@@ -159,7 +243,7 @@ mod tests {
             for (i, f) in frames.chunks_exact_mut(INPUT).enumerate() {
                 f[..4].copy_from_slice(&(i as u32).to_le_bytes());
             }
-            let mirror = |x: &[u8], y: &mut [u8]| {
+            let mirror = |x: &[u8], _: &[u8], y: &mut [u8]| {
                 assert!(x.len() <= 62 * INPUT);
                 for (a, b) in x.chunks_exact(INPUT).zip(y.chunks_exact_mut(OUTPUT)) {
                     b[..4].copy_from_slice(&a[..4]);

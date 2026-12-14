@@ -46,11 +46,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.17.0](https://github.com/aifllow/QingType/releases/download/v1.17.0/qingtype_1.17.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.17.0/qingtype_1.17.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.18.0](https://github.com/aifllow/QingType/releases/download/v1.18.0/qingtype_1.18.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.18.0/qingtype_1.18.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.17.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.17.0_amd64.deb
+   sha256sum -c qingtype_1.18.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.18.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
@@ -67,7 +67,7 @@
 
 把光标放进输入框，按住 F8 说话，松手看预览。按空格送进输入框，按 Esc 放弃。装了「文字整理」后，可以按 Tab 对照原话。
 
-说到「把代码推到 GitHub，明天再看」，不用在英文前后刻意停顿。你接着说，轻言在本机复听上一句。遇到没听全的英文，它会核对同一段声音里的几种听法。比如听成了 `intership`，[英文复核模型](docs/corpus.md#英文复核)会再看一遍，证据足够才补成 `internship`。
+说到「把代码推到 GitHub，明天再看」，不用在英文前后刻意停顿。你接着说，轻言在本机复听上一句。遇到没听清的英文，它会对照几种听法，先核实是不是同一段声音。要是听对了 GitHub，整理时却写成了 Git Hab，轻言还会尝试把拼法换回来，留下改好的标点。
 
 [看悬浮条演示](https://aifllow.github.io/QingType/strip.mp4)　·　[听写和确认](docs/guide.md#听写和确认)
 
@@ -93,7 +93,7 @@
 
 多核电脑上，轻言用 Rust 同时查词和组句，连拼写建议也一起算。听写在独立进程里运行，更新词库时也能照常打字。
 
-「胸针上镶了一枚大珍珠」的 `xiang`，轻言以前选了「向」。1.17 会顺着读音再找一遍，哪怕原来的整句候选里没有「镶」，也有机会把它补回来。打开语境选词就能用。[2,000 条长句逐键回放](docs/verification.md)中，一次空格打对的从 917 条增至 **921 条**。另测 120 句新消息，两版打对的句数相同。
+「我想在银行关门之前赶到那里」。以前要翻到第四项，才能把「感到」换成「赶到」。装有语境选词的轻言 1.18 会再看一遍这句话，五条拼音路径都选「赶到」，语境也支持，就把它放在第一位。[看看它还选对了哪些句子](docs/verification.md)。
 
 [架构与源码](docs/architecture.md)　·　[性能和准确率](docs/verification.md)　·　[自己构建 .deb](docs/build.md)
 

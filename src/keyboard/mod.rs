@@ -53,7 +53,7 @@ fn preserves_markers(a: &str, b: &str) -> bool {
 fn markers() -> &'static Regex {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-        "今天|明天|昨天|后天|上午|下午|晚上|凌晨|中午|星期|不要|不|没|别|禁止|未|无|[零〇一二三四五六七八九十百千万亿两]"
+        "今天|明天|昨天|后天|上午|下午|晚上|凌晨|中午|星期|不要|不|没|别|勿|禁止|严禁|禁用|切莫|莫要|未|无|[零〇一二三四五六七八九十百千万亿两]"
     ).unwrap()
     });
     &WORDS
@@ -692,7 +692,7 @@ impl Composer {
                     && !self.transient
                     && self.prose
                     && items.is_empty();
-                let (agreed, margin) = self
+                let (agreed, margin, votes) = self
                     .sentences
                     .as_mut()
                     .filter(|_| items.is_empty() && !self.literal_context)
@@ -721,6 +721,7 @@ impl Composer {
                                     margin,
                                     &best.hint,
                                     &mut self.decoder,
+                                    votes,
                                 );
                             }
                         }

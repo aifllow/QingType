@@ -81,6 +81,14 @@ fn unknown(s: &str) -> bool {
         .find_iter(s)
         .any(|m| m.len() > 1 && known(m.as_str()).is_none())
 }
+
+pub fn uncertain_spelling(text: &str) -> bool {
+    english().find_iter(text).any(|m| {
+        let word = m.as_str();
+        known(word).is_none() && !terms::established(&word.to_ascii_lowercase())
+    })
+}
+
 fn skeleton(s: &str) -> String {
     english()
         .replace_all(s, "#")
@@ -233,7 +241,9 @@ impl Segment {
                 self.live.as_str(),
             ];
             consensus::restore(&mut self.prepared, readings, reserved, nearby);
-            lexicon::current().decisions(&self.prepared, readings, reserved)
+            lexicon::current().timed_decisions(&self.prepared, readings, reserved, |raw| {
+                timeline::rivals(&self.timeline, raw)
+            })
         })
     }
 
@@ -293,6 +303,7 @@ pub(super) fn correct(
     let mut draft = punctuation::pauses(&raw, &first.tokens, times);
     let ambiguous = re!(r"(^|[，。！？；])(千万|一定|可|请|也|先)被\p{Han}{3}").is_match(&raw);
     let needs_vote = unknown(&raw) || ambiguous;
+    let review = ambiguous || needs_vote && uncertain_spelling(&raw);
     let timing = mixed
         && !english()
             .find_iter(live)
@@ -303,7 +314,7 @@ pub(super) fn correct(
     let mut timeline = Vec::new();
     let mut second = String::new();
     let mut local = String::new();
-    if (needs_vote || timing)
+    if (review || timing)
         && let Some(other) = early.or_else(|| alternate(samples))
     {
         if mixed
@@ -320,7 +331,7 @@ pub(super) fn correct(
             second = other.text;
         }
     }
-    if needs_vote && first.tokens.len() == times.len() && first.tokens.concat() == raw {
+    if review && first.tokens.len() == times.len() && first.tokens.concat() == raw {
         if ambiguous && !raw.contains('了') && raw.replacen('被', "别", 1) == second {
             let tail = 2 * RATE / 5;
             let mean = |s: &[f32]| s.iter().map(|f| f.abs()).sum::<f32>() / s.len() as f32;
@@ -482,6 +493,16 @@ mod tests {
     }
     fn choose(fast: &str, live: &str, second: &str) -> Option<String> {
         super::choose(fast, live, second, &[])
+    }
+
+    #[test]
+    fn ordinary_words_do_not_mask_unresolved_names() {
+        assert!(!uncertain_spelling("打开 GitHub 和 Ubuntu"));
+        if terms::established("office") && terms::established("building") {
+            assert!(!uncertain_spelling("office building 旁边"));
+        }
+        assert!(uncertain_spelling("在 office 里打开 ktHub"));
+        assert!(uncertain_spelling("用 ws 更新 Ubuntu"));
     }
 
     #[test]

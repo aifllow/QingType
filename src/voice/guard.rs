@@ -236,47 +236,52 @@ fn pauses(source: &str, output: &str) -> Option<String> {
     (count >= 2).then_some(out)
 }
 
+fn restore<'a>(
+    source: &'a str,
+    output: &'a str,
+    pattern: &regex::Regex,
+    phrases: bool,
+) -> std::borrow::Cow<'a, str> {
+    let frame = |s: &str| {
+        pattern
+            .replace_all(s, "\u{fffc}")
+            .chars()
+            .filter(|c| !c.is_whitespace() && !"，。；、！？".contains(*c))
+            .collect::<String>()
+    };
+    let aligned = std::cell::LazyCell::new(|| frame(source) == frame(output));
+    let mut original = pattern.find_iter(source);
+    pattern.replace_all(output, |cap: &regex::Captures| {
+        let word = &output[cap.get(0).unwrap().range()];
+        let Some(old) = original.next().map(|m| m.as_str()) else {
+            return word;
+        };
+        if phrases && !(old.contains(' ') || word.contains(' ')) {
+            return word;
+        }
+        let letters = |s: &str| s.replace(' ', "");
+        if old.eq_ignore_ascii_case(word)
+            || phrases && letters(old).eq_ignore_ascii_case(&letters(word))
+            || *aligned
+        {
+            old
+        } else {
+            word
+        }
+    })
+}
+
 pub(super) fn validate(source: &str, proposed: &str, history: &str) -> String {
+    if source == proposed {
+        return source.to_owned();
+    }
     if re!(r"<\||\x1b|整理后|原文：|好的，以下|本次口述(内容)?(如下)?：|前文：").is_match(proposed)
     {
         return source.to_owned();
     }
-    // Keep word boundaries from dictation when the editor only resegmented letters.
-    let runs = re!(r"[A-Za-z]+(?: +[A-Za-z]+)*");
-    let mut heard = runs.find_iter(source);
-    let proposed = runs.replace_all(proposed, |cap: &regex::Captures| {
-        let word = &cap[0];
-        let join = |s: &str| s.replace(' ', "");
-        heard
-            .next()
-            .map(|m| m.as_str())
-            .filter(|old| old.len() != word.len() && join(old).eq_ignore_ascii_case(&join(word)))
-            .unwrap_or(word)
-            .to_owned()
-    });
-    let proposed = proposed.as_ref();
-    let mut original = TERMS.find_iter(source);
-    let aligned = std::cell::OnceCell::new();
-    let same_frame = || {
-        *aligned.get_or_init(|| {
-            let frame = |s: &str| {
-                TERMS
-                    .replace_all(s, "\u{fffc}")
-                    .chars()
-                    .filter(|c| !c.is_whitespace() && !"，。；、！？".contains(*c))
-                    .collect::<String>()
-            };
-            frame(source) == frame(proposed)
-        })
-    };
-    let adjusted = TERMS.replace_all(proposed, |cap: &regex::Captures| {
-        original
-            .next()
-            .map(|m| m.as_str())
-            .filter(|s| s.eq_ignore_ascii_case(&cap[0]) || same_frame())
-            .unwrap_or(&cap[0])
-            .to_owned()
-    });
+    let phrases = re!(r"[A-Za-z]+(?: +[A-Za-z]+)*");
+    let proposed = restore(source, proposed, phrases, true);
+    let adjusted = restore(source, &proposed, &TERMS, false);
     if accepted(source, &adjusted, history) {
         return adjusted.into_owned();
     }
@@ -331,6 +336,21 @@ mod tests {
             "我不想使用 Git Hub 查看 opensource 项目。",
         ] {
             assert_eq!(validate(source, bad, ""), source);
+        }
+    }
+
+    #[test]
+    fn keep_english_spans_when_the_editor_both_splits_and_misspells() {
+        let heard = "请用 GitHub。查看 Open Source 项目。再试下 Rust。";
+        let edit = "请用 Git Hab 查看 opensauce 项目，再试下 rust。";
+        let kept = "请用 GitHub 查看 Open Source 项目，再试下 Rust。";
+        assert_eq!(validate(heard, edit, ""), kept);
+        for bad in [
+            "请用 Git Hab 删除 opensauce 项目，再试下 rust。",
+            "请用 Git Hab 查看项目，再试下 rust。",
+            "请用 Git Hab 查看 opensauce 项目，不再试下 rust。",
+        ] {
+            assert_eq!(validate(heard, bad, ""), heard);
         }
     }
 
