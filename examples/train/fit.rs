@@ -8,15 +8,15 @@ fn outer(m: &mut Matrix, a: &Row, b: &Row) {
     }
 }
 
-fn gradient(net: &Block, x: &[Row], s: &State, loss: f32, g: &mut Block) {
+fn gradient(net: &Block, x: &[Row], context: &[Row], s: &State, loss: f32, g: &mut Block) {
     for (i, token) in x.iter().enumerate() {
         let h = &s.hidden[i];
         let norm = &s.norm[i];
         add(&mut g.read, norm, loss);
         add(&mut g.read, h, loss);
         let mut d = net.read.map(|a| loss * a);
-        for j in 0..D {
-            if h[j] > 0. {
+        for (j, value) in h.iter().enumerate() {
+            if *value > 0. {
                 let v = loss * net.read[j];
                 add(&mut g.ff[j], norm, v);
                 add(&mut d, &net.ff[j], v);
@@ -31,7 +31,7 @@ fn gradient(net: &Block, x: &[Row], s: &State, loss: f32, g: &mut Block) {
         }
         let avg = dot(&dc, ctx);
         let mut dq = [0.; D];
-        for (p, k) in s.attn[i].iter().zip(x) {
+        for (p, k) in s.attn[i].iter().zip(context) {
             add(&mut dq, k, 0.25 * p * (dot(&dc, k) - avg))
         }
         outer(&mut g.query, &dq, token);
@@ -58,10 +58,11 @@ fn seed(x: &mut u64) -> u64 {
     *x
 }
 
-struct Sample {
-    answers: Vec<Vec<Row>>,
-    target: usize,
-    teacher: Option<usize>,
+pub(super) struct Sample {
+    pub answers: Vec<Vec<Row>>,
+    pub target: usize,
+    pub teacher: Option<usize>,
+    pub context: Option<std::sync::Arc<[Row]>>,
 }
 
 fn metrics(net: &Block, data: &[Sample], prior: f32) {
@@ -74,7 +75,13 @@ fn metrics(net: &Block, data: &[Sample], prior: f32) {
             .answers
             .iter()
             .enumerate()
-            .map(|(j, x)| net.score(x, &mut State::default()) - prior * (1. + j as f32).ln())
+            .map(|(j, x)| {
+                net.cross(
+                    x,
+                    row.context.as_deref().unwrap_or(x),
+                    &mut State::default(),
+                ) - prior * (1. + j as f32).ln()
+            })
             .collect();
         let i = (0..scores.len())
             .max_by(|&i, &j| scores[i].total_cmp(&scores[j]))
@@ -90,11 +97,25 @@ fn metrics(net: &Block, data: &[Sample], prior: f32) {
     );
 }
 
-pub fn fit(data: &str, dict: &Path, teachers: &str, folder: &Path) -> io::Result<()> {
-    let labels: HashMap<_, _> = teachers
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .collect();
+pub(super) fn update(stats: &mut Stats, gold: &str, add: bool) {
+    let mut prev = '\0';
+    let mut bump = |a, b| {
+        let count = &mut stats.counts.entry(pair(a, b)).or_default()[1];
+        if add {
+            *count += 1;
+        } else {
+            *count -= 1;
+        }
+    };
+    for ch in gold.chars() {
+        bump(ch, '^');
+        bump(prev, ch);
+        prev = ch;
+    }
+    bump(prev, '\0');
+}
+
+pub(super) fn frequencies(dict: &Path) -> io::Result<Stats> {
     let mut stats = Stats::default();
     for file in ["zi", "jichu"] {
         for row in fs::read_to_string(dict.join(format!("{file}.dict.yaml")))?.lines() {
@@ -116,6 +137,15 @@ pub fn fit(data: &str, dict: &Path, teachers: &str, folder: &Path) -> io::Result
             entry[0] = entry[0].max(freq);
         }
     }
+    Ok(stats)
+}
+
+pub fn fit(data: &str, dict: &Path, teachers: &str, folder: &Path) -> io::Result<()> {
+    let labels: HashMap<_, _> = teachers
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .collect();
+    let mut stats = frequencies(dict)?;
     let rows: Vec<_> = data
         .lines()
         .filter_map(|l| {
@@ -125,13 +155,7 @@ pub fn fit(data: &str, dict: &Path, teachers: &str, folder: &Path) -> io::Result
         .collect();
     for &(gold, _, id, _) in &rows {
         if !id.ends_with('0') {
-            let mut prev = '\0';
-            for ch in gold.chars() {
-                stats.counts.entry(pair(ch, '^')).or_default()[1] += 1;
-                stats.counts.entry(pair(prev, ch)).or_default()[1] += 1;
-                prev = ch;
-            }
-            stats.counts.entry(pair(prev, '\0')).or_default()[1] += 1;
+            update(&mut stats, gold, true);
         }
     }
     let (mut train, mut valid) = (vec![], vec![]);
@@ -159,6 +183,7 @@ pub fn fit(data: &str, dict: &Path, teachers: &str, folder: &Path) -> io::Result
             answers,
             target,
             teacher,
+            context: None,
         };
         if eval {
             valid.push(sample)
@@ -166,6 +191,17 @@ pub fn fit(data: &str, dict: &Path, teachers: &str, folder: &Path) -> io::Result
             train.push(sample)
         }
     }
+    optimize(train, valid, stats, folder, 1.6, "model")
+}
+
+pub(super) fn optimize(
+    mut train: Vec<Sample>,
+    valid: Vec<Sample>,
+    stats: Stats,
+    folder: &Path,
+    prior: f32,
+    prefix: &str,
+) -> io::Result<()> {
     if train.is_empty() || valid.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -194,7 +230,6 @@ pub fn fit(data: &str, dict: &Path, teachers: &str, folder: &Path) -> io::Result
     }
     let mut m = Block::default();
     let mut v = Block::default();
-    let prior = 1.6;
     let mut states: [State; 8] = std::array::from_fn(|_| State::default());
     for epoch in 0..12 {
         for i in (1..train.len()).rev() {
@@ -206,7 +241,8 @@ pub fn fit(data: &str, dict: &Path, teachers: &str, folder: &Path) -> io::Result
                 let mut scores = [0.; 8];
                 let n = row.answers.len();
                 for (j, x) in row.answers.iter().enumerate() {
-                    scores[j] = net.score(x, &mut states[j]) - prior * (1. + j as f32).ln();
+                    scores[j] = net.cross(x, row.context.as_deref().unwrap_or(x), &mut states[j])
+                        - prior * (1. + j as f32).ln();
                 }
                 softmax(&mut scores[..n]);
                 let weight = if let Some(t) = row.teacher {
@@ -218,7 +254,14 @@ pub fn fit(data: &str, dict: &Path, teachers: &str, folder: &Path) -> io::Result
                     1.
                 };
                 for (j, x) in row.answers.iter().enumerate() {
-                    gradient(&net, x, &states[j], scores[j] * weight, &mut g);
+                    gradient(
+                        &net,
+                        x,
+                        row.context.as_deref().unwrap_or(x),
+                        &states[j],
+                        scores[j] * weight,
+                        &mut g,
+                    );
                 }
             }
             for (((p, g), m), v) in params(&mut net)
@@ -235,7 +278,7 @@ pub fn fit(data: &str, dict: &Path, teachers: &str, folder: &Path) -> io::Result
         eprint!("第 {} 轮　", epoch + 1);
         metrics(&net, &valid, prior);
         fs::write(
-            folder.join(format!("model-{epoch}.json")),
+            folder.join(format!("{prefix}-{epoch}.json")),
             serde_json::to_vec(&net)?,
         )?;
     }
@@ -259,7 +302,7 @@ mod tests {
         let mut state = State::default();
         net.score(&x, &mut state);
         let mut grads = Block::default();
-        gradient(&net, &x, &state, 1., &mut grads);
+        gradient(&net, &x, &x, &state, 1., &mut grads);
         for i in [0, 2 * D + 3, D * D + 5, D * D * 2 + 8, D * D * 3 + 2] {
             let mut sample = |delta: f32| {
                 let mut m = net.clone();

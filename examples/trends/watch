@@ -3,6 +3,11 @@ set -euo pipefail
 export GIT_TERMINAL_PROMPT=0
 out=${1:?请指定新建的候选目录}
 mkdir "$out"
+stage=${2:-}
+if [[ -n $stage ]]; then
+    mkdir -p "$(dirname "$stage")"
+    mkdir "$stage"
+fi
 cache=$(mktemp -d)
 trap 'rm -rf "$cache"' EXIT
 
@@ -36,6 +41,7 @@ refresh() {
       if .[$key].url == $url and .[$key].sha256 != $hash then error("固定来源校验失败")
       elif .[$key].sha256 != $hash then .[$key] += {url:$url,sha256:$hash}
       else . end' "$source"
+    if [[ -n $stage ]]; then mv "$cache/data" "$stage/${key/terms/memes.json}"; fi
 }
 refresh examples/words/sources.json pinyin.dict.yaml "$pinyin" > "$cache/sources.json"
 refresh examples/trends/lock.json terms "$terms" |

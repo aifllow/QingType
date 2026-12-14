@@ -5,7 +5,7 @@ mkdir -p dist/research15/corpus
 cd dist/research15/corpus
 export LC_ALL=C
 group=${1:-all}
-case "$group" in all|ascend|tai|aishell) ;; *) echo '用法　fetch [ascend|tai|aishell]' >&2; exit 2 ;; esac
+case "$group" in all|ascend|tai|aishell|meetings) ;; *) echo '用法　fetch [ascend|tai|aishell|meetings]' >&2; exit 2 ;; esac
 
 get() {
     wget --no-config --no-netrc --no-hsts -qO - --tries=2 --timeout=45 "$1"
@@ -53,6 +53,17 @@ extract() {
         }' "$PWD/$name" > "$name.tmp"
     publish "$name" "$4"
 }
+
+if [[ $group == meetings ]]; then
+    rev=aada72727856313b19d4a030383c426364931dbf
+    mkdir -p meetings
+    get "https://huggingface.co/api/datasets/AISHELL/AISHELL-4/revision/$rev" |
+        jq -r '.siblings[].rfilename | select(test("^train_[LMS]/TextGrid/[A-Za-z0-9_]+[.]TextGrid$"))' > meetings.list
+    test "$(wc -l < meetings.list)" = 130
+    while read -r path; do
+        fetch "meetings/${path##*/}" "https://huggingface.co/datasets/AISHELL/AISHELL-4/resolve/$rev/$path"
+    done < meetings.list
+fi
 
 if [[ $group == all || $group == ascend ]]; then
     mkdir -p main

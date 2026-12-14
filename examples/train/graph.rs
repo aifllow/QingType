@@ -9,9 +9,13 @@ use std::{
 const BEAM: usize = 64;
 const MAX_EDGE: usize = 4 * 6;
 const HOMOPHONES: usize = 32;
-type Words<'a> = HashMap<String, Vec<(&'a str, f64)>>;
+pub(super) type Words<'a> = HashMap<String, Vec<(&'a str, f64)>>;
 
 fn graph<'a>(chars: &'a str, phrases: &'a str) -> Words<'a> {
+    lexicon(chars, phrases, false)
+}
+
+pub(super) fn lexicon<'a>(chars: &'a str, phrases: &'a str, separated: bool) -> Words<'a> {
     let mut single = HashMap::<String, HashSet<char>>::new();
     let mut dict = Words::new();
     for (data, one) in [(chars, true), (phrases, false)] {
@@ -48,9 +52,13 @@ fn graph<'a>(chars: &'a str, phrases: &'a str) -> Words<'a> {
             {
                 continue;
             }
-            dict.entry(parts.collect())
-                .or_default()
-                .push((word, f64::from(n.max(1))));
+            dict.entry(if separated {
+                code.trim().to_owned()
+            } else {
+                parts.collect()
+            })
+            .or_default()
+            .push((word, f64::from(n.max(1))));
         }
     }
     let mut total = 0.;

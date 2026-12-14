@@ -38,11 +38,6 @@ pub(super) fn needed(s: &str, preference: &str, context: bool) -> bool {
 }
 
 fn checked(source: &str, proposed: &str, history: &str) -> String {
-    fn cues(s: &str) -> impl Iterator<Item = &str> {
-        rx!(r"您|能否|可否|能不能|可不可以|愿不愿意|要不要|恐怕|或许|好像|似乎|务必|千万|换行|另起一[行段]|[吗呢吧嘛呀啦哇哦呗哟啊！!]")
-            .find_iter(s)
-            .map(|m| m.as_str())
-    }
     if source.contains('\n') {
         let lines = source.split('\n');
         let edits = proposed.split('\n');
@@ -61,12 +56,7 @@ fn checked(source: &str, proposed: &str, history: &str) -> String {
             .collect::<Vec<_>>()
             .join("\n");
     }
-    let edited = guard::validate(source, proposed, history);
-    if cues(source).eq(cues(&edited)) {
-        edited
-    } else {
-        source.into()
-    }
+    guard::validate(source, proposed, history)
 }
 
 fn automatic(s: &str, context: bool) -> bool {
@@ -151,7 +141,17 @@ pub(super) struct Warm {
     process: Process,
     answer: File,
     _lock: File,
-    until: Instant,
+    started: Instant,
+}
+
+const WARM_LIMIT: Duration = Duration::from_secs(16);
+
+fn reuse(age: Duration, large: bool, preference: &str, text: &str) -> bool {
+    age < WARM_LIMIT
+        && (large
+            || preference == "auto"
+                && age >= Duration::from_millis(1500)
+                && text.matches('。').nth(2).is_some())
 }
 
 impl Warm {
@@ -170,12 +170,12 @@ impl Warm {
             process: Process::spawn(&mut cmd).ok()?,
             answer,
             _lock: lock,
-            until: Instant::now() + Duration::from_secs(16),
+            started: Instant::now(),
         })
     }
 
     pub fn finished(&mut self) -> bool {
-        Instant::now() >= self.until || !matches!(self.process.0.try_wait(), Ok(None))
+        self.started.elapsed() >= WARM_LIMIT || !matches!(self.process.0.try_wait(), Ok(None))
     }
 
     fn generate(
@@ -308,9 +308,7 @@ pub(super) fn refine(
             Duration::from_secs(95)
         };
     if let Some(warm) = warm.filter(|w| {
-        large
-            && gpu
-            && Instant::now() < w.until
+        gpu && reuse(w.started.elapsed(), large, preference, source)
             && n <= 340
             && n * 2 + before.chars().count() < 1700
     }) {
@@ -477,6 +475,71 @@ mod tests {
             assert_eq!(checked(s, &s.replace(from, to), ""), s);
         }
         assert_eq!(checked("您。还好吗？", "您还好吗？", ""), "您还好吗？");
+    }
+
+    #[test]
+    fn recovers_aligned_pauses_without_adopting_an_unsafe_rewrite() {
+        let s = "包裹。已经到了。请。帮忙。放在快递柜里。不要放在门口。谢谢啦。";
+        let edited = "包裹已经到了，请帮忙放在快递柜里，不要放在门口，谢谢。";
+        assert_eq!(
+            checked(s, edited, ""),
+            "包裹已经到了，请帮忙放在快递柜里，不要放在门口，谢谢啦。"
+        );
+        let s = "我上午。已经。核对了时间。请用 GitHub 查看。明天到账 230 元。";
+        let edited = "我上午已经核对了时间。请用 GitLab 查看。今天到账 320 元。";
+        assert_eq!(
+            checked(s, edited, ""),
+            "我上午已经核对了时间。请用 GitHub 查看。明天到账 230 元。"
+        );
+        assert_eq!(checked(s, "请帮忙汇款。", ""), s);
+        assert_eq!(checked(s, &format!("整理后：{edited}"), ""), s);
+    }
+
+    #[test]
+    fn keep_spoken_reversals_distinct_from_negation() {
+        let s = "把评审改到周三。不是。周四下午。";
+        assert_eq!(checked(s, "把评审改到周三，不是周四下午。", ""), s);
+        assert_eq!(
+            checked("不。是我来接你。", "不是我来接你。", ""),
+            "不。是我来接你。"
+        );
+        let s = "麻烦。把车票。改到周三。不是。周四。地址。暂时不变。";
+        assert_eq!(
+            checked(s, "麻烦把车票改到周三，不是周四。地址暂时不变。", ""),
+            "麻烦把车票改到周三，不是。周四。地址暂时不变。"
+        );
+    }
+
+    #[test]
+    fn preserve_a_negative_reply_before_the_next_sentence() {
+        for boundary in [
+            "他说不是。周四",
+            "他说不能。明天",
+            "回答是可以。不要",
+            "他说不行。下次",
+            "她说不用。明天",
+            "他说不可以。明天",
+            "她说不方便。明天",
+        ] {
+            let text = format!("{boundary}再来。大家。提前。准备一下。地点在 103。");
+            let edit = text.replace('。', "");
+            for proposed in [edit.clone(), edit.replace("103", "104")] {
+                let got = checked(&text, &proposed, "");
+                assert!(got.contains(boundary) && got.contains("103"), "{got}");
+            }
+        }
+    }
+
+    #[test]
+    fn reuse_the_warm_editor_only_when_ready() {
+        let s = "请大家。看一下。上周的。会议记录。然后。分别。给我。提点意见吧。";
+        let ready = Duration::from_secs(2);
+        assert!(reuse(ready, false, "auto", s));
+        assert!(!reuse(Duration::ZERO, false, "auto", s));
+        assert!(!reuse(ready, false, "fast", s));
+        assert!(!reuse(ready, false, "auto", "今天开会。明天出发。"));
+        assert!(reuse(Duration::ZERO, true, "quality", s));
+        assert!(!reuse(WARM_LIMIT, true, "quality", s));
     }
 
     #[test]

@@ -46,11 +46,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.15.0](https://github.com/aifllow/QingType/releases/download/v1.15.0/qingtype_1.15.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.15.0/qingtype_1.15.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.16.0](https://github.com/aifllow/QingType/releases/download/v1.16.0/qingtype_1.16.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.16.0/qingtype_1.16.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.15.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.15.0_amd64.deb
+   sha256sum -c qingtype_1.16.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.16.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
@@ -93,9 +93,7 @@
 
 多核电脑上，轻言用 Rust 同时查词和组句，连拼写建议也一起算。听写在独立进程里运行，更新词库时也能照常打字。
 
-[2,000 条长句逐键回放](docs/verification.md)中，一次空格就能打对的句子从 870 条增至 **894 条**。普通整句组维持在 75/150。
-
-同机多核，每轮回放 4,745 键，开启语境选词和拼写建议，未装行业包。六轮按键 P95 的中位数为 **2.907 毫秒**，计到生成候选。输入引擎峰值 **116.8 MiB**，不含桌面绘制和独立听写进程。
+一句话里，两种写法可能各对一半。1.16 会把它们放在一起，逐字看哪些值得换，哪些该留下。[2,000 条长句逐键回放](docs/verification.md)里，按一次空格就打对的从 894 条增至 **917 条**。另找 120 句没用过的日常消息，全拼和小鹤都多打对了同一句。两组均开启语境选词。
 
 [架构与源码](docs/architecture.md)　·　[性能和准确率](docs/verification.md)　·　[自己构建 .deb](docs/build.md)
 
@@ -104,7 +102,9 @@
 
   <p><img src="docs/media/research.webp" width="780" alt="小型 Transformer 在离线开发集上从 3716 组首选正确提高到 4237 组"></p>
 
-我们训练了一个小型 Transformer，结合音节、前后字和位置，重新比较一整组候选。6,022 组里，它救回了 673 句，也改错了原本正确的 152 句。这仍是离线实验，安装包没有启用它。正确的句子如果压根没进候选，还得从解码入手。
+随包的[逐字选择器](docs/training.md)只有 784 个参数。它借用语境选词算过的分数，每个字都能参考同一句里其他位置的判断。
+
+我们还训练过另一个 Transformer，结合音节、前后字和位置，重新比较一整组候选。6,022 组里，它救回了 673 句，也改错了原本正确的 152 句。这仍是离线实验，安装包没有启用它。正确的句子如果压根没进候选，还得从解码入手。
 
 [看训练过程和失败样本的统计](docs/training.md)　·　[听写怎样比较多次识别结果](docs/corpus.md)
 </details>

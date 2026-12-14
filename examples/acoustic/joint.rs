@@ -12,6 +12,10 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Span = (String, u32, u32);
 type Arc = (String, u32, u32, Vec<f32>);
 
+#[path = "agree.rs"]
+mod agreement;
+pub(super) use agreement::run as agree;
+
 fn words(s: &str) -> impl Iterator<Item = &str> {
     s.split(|c: char| !c.is_ascii_alphabetic())
         .filter(|w| !w.is_empty())

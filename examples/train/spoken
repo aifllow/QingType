@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+[[ $# = 6 ]] || { echo '用法　spoken 训练程序 词表目录 会议标注目录 ASCEND目录 原训练集.tsv 新目录' >&2; exit 2; }
+train=$(realpath "$1")
+dict=$(realpath "$2")
+meetings=$(realpath "$3")
+ascend=$(realpath "$4")
+base=$(realpath "$5")
+mkdir "$6"
+cd "$6"
+
+# Only the 130 training sessions, ordered by file name.
+(cd "$meetings" && sha256sum -- *.TextGrid) > sources
+echo '2f3fa3693ff76cd380886e81b9b76f643a8ac640c0c6c7f556384e20d1680275  sources' | sha256sum -c -
+(cd "$ascend" && sha256sum -c - <<'HASHES'
+a4c81d2b5ed6124f052089a695972808c16e0ce0c365ec9773c5d1a8fcf043a7  main/test-00000-of-00001.parquet
+3bdec53d2abfd3dd4f0d86a6df4e27e60f20660edc9b66055ae0ef8ec05cf7e2  main/validation-00000-of-00001.parquet
+HASHES
+)
+for split in validation test; do
+    (cd "$ascend" && HOME=$PWD ./duckdb -no-agent -noheader -list -separator $'\t' ':memory:' \
+        "SELECT original_speaker_id, id, transcription FROM 'main/${split}-00000-of-00001.parquet'
+         WHERE language='zh' ORDER BY id::INTEGER") > "$split.raw"
+done
+awk -F'\t' 'NF!=3 || seen[$1] && seen[$1]!=FILENAME {exit 1} {seen[$1]=FILENAME}' validation.raw test.raw
+prepare() {
+    "$train" prepare-long "$dict" /dev/null | "$train" decode
+}
+for split in test validation; do
+    awk -F'\t' -v p="$split" '{print p "-" $1 "-" $2 "-0\tcmn\t" $3}' "$split.raw" | prepare > "$split.tsv"
+    test -s "$split.tsv"
+done
+awk 'FNR==1 {++session} /^[[:space:]]*text = "/ {
+    sub(/^[[:space:]]*text = "/,""); sub(/"[[:space:]]*$/,"")
+    gsub(/<sil>/,"")
+    if (length) print "meeting-" NR "-" (session % 10) "\tcmn\t" $0
+}' "$meetings"/*.TextGrid | prepare > meetings.tsv
+
+# Test wins ties, then validation, then the baseline corpus.
+exclude_seen() {
+    awk -F'\t' 'NF!=4 {exit 1} FILENAME!=ARGV[ARGC-1] {held[$1];next} !($1 in held)' "$@"
+}
+exclude_seen test.tsv validation.tsv > dev.tsv
+exclude_seen test.tsv dev.tsv "$base" > control.tsv
+exclude_seen test.tsv dev.tsv control.tsv meetings.tsv > additional.tsv
+for part in dev control additional; do test -s "$part.tsv"; done
+cat control.tsv additional.tsv > combined.tsv
+wc -l control.tsv additional.tsv dev.tsv test.tsv

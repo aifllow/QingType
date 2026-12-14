@@ -153,6 +153,11 @@ fn input(line: &str, size: usize) -> Result<(String, Vec<Frame>), String> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [flag, words, frames] = args.as_slice()
+        && flag == "--agree"
+    {
+        return joint::agree(words.as_ref(), frames.as_ref());
+    }
     if let [path, flag, english, drafts, train] = args.as_slice()
         && (flag == "--joint" || flag == "--dynamic")
     {
@@ -166,7 +171,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let [path] = args.as_slice() else {
-        return Err("用法  acoustic tokens.txt < frames.ctc > words.lat".into());
+        return Err("用法  acoustic tokens.txt < frames.ctc 或 acoustic --agree words.path frames.path < text.jsonl".into());
     };
     let labels = vocabulary(&std::fs::read_to_string(path)?)?;
     let mut output = io::BufWriter::new(io::stdout().lock());

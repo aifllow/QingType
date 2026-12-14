@@ -1,3 +1,5 @@
+mod attention;
+mod contrast;
 mod editing;
 mod ime;
 mod learning;
@@ -713,7 +715,7 @@ impl Composer {
                                 && let Some(alt) = best.choices.get(1)
                                 && alt.text.chars().count() == n
                             {
-                                model.review(&mut best.choices, 1, margin);
+                                model.review(&mut best.choices, 1, margin, &best.hint);
                             }
                         }
                         Ranking::Uer(model) if !agreed || !prefix.is_empty() => {
@@ -909,6 +911,7 @@ impl Composer {
         if n > 12 {
             if let Some(model) = &mut self.sentences {
                 model.extend(
+                    &self.keys,
                     &self.learn_hint,
                     &mut self.choices,
                     self.ranking.uer().filter(|_| review),

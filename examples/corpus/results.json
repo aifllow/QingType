@@ -1,12 +1,12 @@
 {
-  "digest": "d2cd7504c65e6f67d5e2a0750e20d86bd49fe0f17283477d11fc6bd8d37d7124",
+  "digest": "36d81c6ccc6809711e357500f8bf14fd622404478a77b41c3b6759ca0b060c20",
   "validation": {
     "samples": 213,
     "reference": 851,
     "raw": 588,
     "base": 588,
     "base_predicted": 792,
-    "dictionary": 598,
+    "dictionary": 601,
     "hits": 614,
     "predicted": 791,
     "changed": 26,

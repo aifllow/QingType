@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+next=${1:?缺少待审来源清单}
+file=${2:?缺少万象基础词表}
+base=examples/words/sources.json
+digest() { jq -er '."pinyin.dict.yaml".sha256 | select(test("^[a-f0-9]{64}$"))' "$1"; }
+old=$(digest "$base")
+new=$(digest "$next")
+if [[ $new == "$old" ]]; then exit 0; fi
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+before=${3:-$tmp/before}
+if [[ $# == 2 ]]; then
+    url=$(jq -er '."pinyin.dict.yaml".url' "$base")
+    [[ $url =~ ^https://raw\.githubusercontent\.com/amzxyz/rime-wanxiang-data/[0-9a-f]{40}/dicts/jichu\.dict\.yaml$ ]]
+    (ulimit -f 98304
+     wget --no-config --no-netrc --no-hsts --https-only --max-redirect=0 \
+          --tries=3 --timeout=60 -qO "$before" "$url")
+fi
+forms() {
+    [[ $(sha256sum < "$1" | cut -d' ' -f1) == "$2" ]]
+    LC_ALL=C.UTF-8 grep -Po '^[\x{3400}-\x{9fff}]{2,8}(?=\t)' "$1" | LC_ALL=C sort -u
+}
+forms "$before" "$old" > "$tmp/old"
+forms "$file" "$new" > "$tmp/new"
+LC_ALL=C comm -13 "$tmp/old" "$tmp/new"

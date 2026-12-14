@@ -78,16 +78,26 @@ fn window(hint: &str) -> String {
     hint[..end].replace(' ', "'")
 }
 
+fn aligned(sound: &str, raw: &str, n: usize) -> bool {
+    sound.split('\'').count() == n && sound.bytes().filter(|b| *b != b'\'').eq(raw.bytes())
+}
+
 impl Sentences {
     pub fn prepare(&mut self, keys: &str, mode: Mode, hint: &str) {
-        match hint.split_whitespace().take(13).count() {
-            4..=12 if mode == Mode::Full => self.prefetch(keys),
+        match hint.split_whitespace().take(WINDOW + 1).count() {
+            4..=WINDOW if mode == Mode::Full && !keys.is_empty() => self.prefetch(keys),
             4.. => self.prefetch(&window(hint)),
             _ => (),
         }
     }
 
-    pub fn extend(&mut self, hint: &str, choices: &mut Vec<Choice>, uer: Option<&super::Model>) {
+    pub fn extend(
+        &mut self,
+        raw: &str,
+        hint: &str,
+        choices: &mut Vec<Choice>,
+        uer: Option<&super::Model>,
+    ) {
         let canonical = window(hint);
         let n = choices[0].text.chars().count();
         let count = n.min(WINDOW);
@@ -103,8 +113,27 @@ impl Sentences {
         }
         let mut buf = [0; 1024];
         let mut review = None;
-        for (index, (text, sound)) in self.decode(&canonical, &mut buf).enumerate() {
-            if sound != canonical || !han(text) || text.chars().count() != count {
+        let resplit = mode == Mode::Full && n <= WINDOW && !raw.is_empty() && !raw.contains('\'');
+        let code = if resplit { raw } else { &canonical };
+        let mut backups = Vec::new();
+        let mut next_page = Vec::new();
+        let mut paths = self.decode(code, &mut buf).peekable();
+        let mut fixed = [0; 1024];
+        // Compare scores within the original split when a rival boundary wins.
+        let original = if resplit
+            && uer.is_some()
+            && paths.peek().is_some_and(|(_, sound)| *sound != canonical)
+        {
+            self.decode(&canonical, &mut fixed).next()
+        } else {
+            None
+        };
+        for (index, (text, sound)) in original.into_iter().chain(paths).enumerate() {
+            let alternate = sound != canonical;
+            if !han(text)
+                || text.chars().count() != count
+                || alternate && (!resplit || !aligned(sound, raw, n))
+            {
                 continue;
             }
             let first = &choices[0].text;
@@ -116,24 +145,55 @@ impl Sentences {
                 continue;
             }
             let full = text.to_owned() + tail;
-            if !super::preserves_markers(first, &full) {
+            let compatible = super::preserves_markers(first, &full);
+            if alternate || !compatible {
+                if n <= WINDOW
+                    && !drops_phrase(first, &full)
+                    && (compatible
+                        || quantities_match(first, &full, true) && single_digit(first, &full))
+                {
+                    let mut choice = Choice::new(full, mode);
+                    choice.alternate_split = alternate;
+                    backups.push(choice);
+                }
                 continue;
             }
             let found = choices.iter().position(|c| c.text == full);
             let target = found.unwrap_or(pos);
-            if found.is_none() && pos < PAGE {
-                choices.insert(pos, Choice::new(full, mode));
-                pos += 1;
+            if found.is_none() {
+                if pos < PAGE {
+                    choices.insert(pos, Choice::new(full, mode));
+                    pos += 1;
+                } else if n <= WINDOW && !drops_phrase(first, &full) {
+                    next_page.push(Choice::new(full, mode));
+                }
             }
             if index == 0 && n <= WINDOW && (1..PAGE).contains(&target) {
                 review = Some(target);
             }
-            if pos == PAGE {
+            if pos == PAGE && (n > WINDOW || next_page.len() == 3) {
                 break;
             }
         }
         if let (Some(model), Some(index)) = (uer, review) {
-            model.review(choices, index, Some(self.margin));
+            model.review(choices, index, Some(self.margin), hint);
+        }
+        // Alternate boundaries and restored digits require explicit selection.
+        for choice in backups {
+            if !choices.iter().any(|c| c.text == choice.text) {
+                choices.insert(pos, choice);
+                pos += 1;
+            }
+        }
+        // Keep the first two prefix choices within reach on the second page.
+        let slot = pos
+            .max(PAGE + 2)
+            .min(choices.len().saturating_sub(1))
+            .max(PAGE);
+        for choice in next_page.into_iter().rev() {
+            if !choices.iter().any(|c| c.text == choice.text) {
+                choices.insert(slot, choice);
+            }
         }
     }
 
@@ -156,10 +216,7 @@ impl Sentences {
             let alternate = sound != canonical;
             if !han(text)
                 || text.chars().count() != n
-                || alternate
-                    && (!resplit
-                        || sound.split('\'').count() != n
-                        || !sound.bytes().filter(|b| *b != b'\'').eq(raw.bytes()))
+                || alternate && (!resplit || !aligned(sound, raw, n))
             {
                 continue;
             }
@@ -302,7 +359,7 @@ fn long_sentences_preserve_full_choices_and_corrections() {
         choices[2].corrected = "correction".into();
         let old = choices.clone();
         model.prepare("", mode, hint);
-        model.extend(hint, &mut choices, None);
+        model.extend("", hint, &mut choices, None);
         assert!(choices[..3].iter().zip(&old).all(|(a, b)| a.text == b.text));
         assert!(
             choices
@@ -322,6 +379,7 @@ fn a_single_cpu_keeps_whole_sentence_choices() {
         Mode::Full,
     )];
     decoder.extend(
+        "",
         "qing ba ming tian xia wu de hui yi shi jian fa gei wo",
         &mut choices,
         None,
@@ -331,4 +389,27 @@ fn a_single_cpu_keeps_whole_sentence_choices() {
             .iter()
             .any(|c| c.text == "请把明天下午的会议时间发给我")
     );
+}
+
+#[test]
+fn a_long_resplit_consumes_exact_keys_and_preserves_the_original() {
+    let mut model = Sentences::open(PAGE as u32, false).unwrap();
+    let hint = "ni kai zhe dian shi zen me nen gan xin xue xi ne";
+    let native = "你开着电视怎么嫩甘心学习呢";
+    let raw = hint.replace(' ', "");
+    for (mode, keys, split) in [
+        (Mode::Full, raw, true),
+        (Mode::Full, hint.replace(' ', "'"), false),
+        (Mode::Double, String::new(), false),
+    ] {
+        let mut choices = vec![Choice::new(native.into(), mode)];
+        model.extend(&keys, hint, &mut choices, None);
+        assert_eq!(choices[0].text, native);
+        assert_eq!(
+            choices
+                .iter()
+                .any(|c| c.alternate_split && c.text == "你开着电视怎么能安心学习呢"),
+            split
+        );
+    }
 }

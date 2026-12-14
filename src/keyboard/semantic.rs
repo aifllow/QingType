@@ -407,8 +407,13 @@ fn decide(choices: &mut Vec<Choice>, target: usize, pos: &[usize], logits: &[f32
         .zip(right)
         .all(|(a, b)| *b >= 2.5 && b - a >= if *a > 4. { 5. } else { 2. });
     if is_local(pos) {
+        let agreement = margin >= 1.5
+            && left
+                .iter()
+                .zip(right)
+                .all(|(a, b)| *b >= 2.5 && b - a >= 1.);
         let strong = avg[1] >= 8. || avg[0] <= 0. && avg[1] >= 4.5;
-        if confident(&avg) || margin >= 0.3 && strong && consistent && gain >= 4.5 {
+        if agreement || confident(&avg) || margin >= 0.3 && strong && consistent && gain >= 4.5 {
             choices.swap(0, target);
         }
         return;
@@ -642,7 +647,13 @@ impl Model {
         Some(y)
     }
 
-    pub(super) fn review(&self, choices: &mut Vec<Choice>, target: usize, margin: Option<f32>) {
+    pub(super) fn review(
+        &self,
+        choices: &mut Vec<Choice>,
+        target: usize,
+        margin: Option<f32>,
+        hint: &str,
+    ) {
         let (base, alt) = (&choices[0], &choices[target]);
         let Some(pos) = differences(base, alt, margin.is_some()) else {
             return;
@@ -652,7 +663,14 @@ impl Model {
             return;
         }
         if let Some(pair) = self.logits("", [base, alt], &pos, None) {
+            let predicted = super::contrast::generate(&base.text, &alt.text, &pos, &pair, margin);
+            let original = predicted.as_ref().map(|_| base.text.clone());
             decide(choices, target, &pos, &pair, margin);
+            if let (Some(text), Some(previous)) = (predicted, original)
+                && choices[0].text == previous
+            {
+                super::contrast::choose(choices, text, hint);
+            }
         }
     }
 
@@ -913,6 +931,16 @@ fn a_strong_edit_cannot_override_a_weak_one() {
         sentence(original),
         sentence("沙拉夏天的时候拍了那张山的照片"),
     ];
-    decide(&mut options, 1, &[0, 7], &[5.8, 2.5, 7.4, 12.8], 1.0);
+    decide(&mut options, 1, &[0, 7], &[5.8, 2.5, 7.4, 12.8], 2.0);
     assert_eq!(options[0].text, original);
+}
+
+#[test]
+fn promote_only_when_both_decoders_support_the_whole_change() {
+    for (gap, second, expected) in [(1.5, 4., 1), (1.4, 4., 0), (2., 3.5, 0)] {
+        let mut choices = vec![sentence("大门观赏"), sentence("大门关上")];
+        let target = choices[expected].text.clone();
+        decide(&mut choices, 1, &[2, 3], &[3., 3., 4., second], gap);
+        assert_eq!(choices[0].text, target);
+    }
 }

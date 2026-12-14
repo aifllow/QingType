@@ -1,18 +1,14 @@
-use serde::{Deserialize, Serialize};
+#[path = "../../src/keyboard/attention.rs"]
+mod attention;
+pub use attention::*;
 use std::collections::HashMap;
 
-pub const D: usize = 16;
-pub const MAX: usize = 16;
-pub type Row = [f32; D];
-pub type Matrix = [Row; D];
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Block {
-    pub query: Matrix,
-    pub value: Matrix,
-    pub ff: Matrix,
-    pub read: Row,
+impl Block {
+    pub fn score(&self, x: &[Row], state: &mut State) -> f32 {
+        self.cross(x, x, state)
+    }
 }
+
 #[derive(Default)]
 pub struct Stats {
     pub counts: HashMap<u32, [u32; 2]>,
@@ -71,65 +67,6 @@ impl Stats {
         Some(rows)
     }
 }
-pub fn dot(a: &Row, b: &Row) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-fn project(w: &Matrix, x: &Row) -> Row {
-    std::array::from_fn(|i| dot(&w[i], x))
-}
-pub fn add(out: &mut Row, x: &Row, k: f32) {
-    for (a, b) in out.iter_mut().zip(x) {
-        *a += b * k
-    }
-}
-pub fn softmax(s: &mut [f32]) {
-    let peak = s.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut sum = 0.;
-    for x in s.iter_mut() {
-        *x = (*x - peak).exp();
-        sum += *x;
-    }
-    for x in s {
-        *x /= sum;
-    }
-}
-#[derive(Default)]
-pub struct State {
-    pub attn: [[f32; MAX]; MAX],
-    pub context: [Row; MAX],
-    pub norm: [Row; MAX],
-    pub scale: [f32; MAX],
-    pub hidden: [Row; MAX],
-}
-
-impl Block {
-    pub fn score(&self, x: &[Row], state: &mut State) -> f32 {
-        let mut sum = 0.;
-        for (i, token) in x.iter().enumerate() {
-            let q = project(&self.query, token);
-            let attn = &mut state.attn[i][..x.len()];
-            for (p, key) in attn.iter_mut().zip(x) {
-                *p = dot(&q, key) * 0.25
-            }
-            softmax(attn);
-            let mut ctx = [0.; D];
-            for (p, v) in attn.iter().zip(x) {
-                add(&mut ctx, v, *p)
-            }
-            state.context[i] = ctx;
-            let mut residual = project(&self.value, &ctx);
-            add(&mut residual, token, 1.);
-            let scale = (dot(&residual, &residual) / D as f32 + 1e-5).sqrt().recip();
-            let norm = residual.map(|a| a * scale);
-            state.norm[i] = norm;
-            state.scale[i] = scale;
-            let hidden = project(&self.ff, &norm).map(|a| a.max(0.));
-            state.hidden[i] = hidden;
-            sum += dot(&self.read, &hidden) + dot(&self.read, &norm);
-        }
-        sum
-    }
-}
 impl Stats {
     pub fn read(bytes: &[u8]) -> Option<Self> {
         if bytes.is_empty() || !bytes.len().is_multiple_of(12) || bytes.len() > 8 * 1024 * 1024 {
@@ -150,8 +87,8 @@ impl Stats {
 }
 
 pub struct Student {
-    stats: Stats,
-    block: Block,
+    pub stats: Stats,
+    pub block: Block,
 }
 
 impl Student {
@@ -167,11 +104,12 @@ impl Student {
             block: serde_json::from_slice(&fs::read(weights)?)?,
         })
     }
-    pub fn rank(&self, sounds: &[&str], words: &[&str]) -> Option<usize> {
+    pub fn rank(&self, sounds: &[&str], words: &[&str]) -> Option<(usize, f32)> {
         if !(2..=8).contains(&words.len()) {
             return None;
         }
         let mut max = f32::NEG_INFINITY;
+        let mut second = f32::NEG_INFINITY;
         let mut winner = 0;
         for (i, word) in words.iter().enumerate() {
             let x = self.stats.features(word, sounds, 0)?;
@@ -180,10 +118,13 @@ impl Student {
                 return None;
             }
             if score > max {
+                second = max;
                 max = score;
                 winner = i;
+            } else {
+                second = second.max(score);
             }
         }
-        Some(winner)
+        Some((winner, max - second))
     }
 }

@@ -88,14 +88,40 @@ fn content(text: &str) -> impl Iterator<Item = char> {
     text.chars().filter(|c| !"，。；、\n".contains(*c))
 }
 
+fn cues(s: &str) -> impl Iterator<Item = &str> {
+    re!(r"您|能否|可否|能不能|可不可以|愿不愿意|要不要|恐怕|或许|好像|似乎|务必|千万|换行|另起一[行段]|[吗呢吧嘛呀啦哇哦呗哟啊！!]")
+        .find_iter(s)
+        .map(|m| m.as_str())
+}
+
+const STOPS: [char; 8] = ['。', '，', '！', '？', '；', ',', '!', '?'];
+
+fn denial(s: &str) -> Option<&str> {
+    re!(r"(?:不\p{Han}{0,3}|没|没有|别|勿)$")
+        .find(s.trim_end())
+        .map(|m| m.as_str())
+}
+
+fn prohibition(s: &str) -> Option<&str> {
+    re!(r"^(?:不要|不能|禁止|不许|别|勿|(?:不是|不对|不行|不)$)")
+        .find(s.trim())
+        .map(|m| m.as_str())
+}
+
+fn reversals(s: &str) -> impl Iterator<Item = (Option<&str>, Option<&str>)> {
+    s.split(STOPS)
+        .map(|part| (prohibition(part), denial(part)))
+        .filter(|p| p.0.is_some() || p.1.is_some())
+}
+
 fn accepted(source: &str, output: &str, history: &str) -> bool {
     if source == output {
         return true;
     }
     if output.is_empty()
-        || re!(r"<\||\x1b|整理后|原文：|好的，以下|本次口述(内容)?(如下)?：|前文：")
-            .is_match(output)
         || !protected(source, output)
+        || !cues(source).eq(cues(output))
+        || !reversals(source).eq(reversals(output))
         || source.matches(['？', '?']).count() > output.matches(['？', '?']).count()
         || source.ends_with(['？', '?']) && !output.ends_with(['？', '?'])
     {
@@ -158,7 +184,63 @@ fn accepted(source: &str, output: &str, history: &str) -> bool {
     true
 }
 
+// When a rewrite fails, borrow only pauses inside runs with two matching characters on each side.
+fn pauses(source: &str, output: &str) -> Option<String> {
+    if source.matches('。').nth(2).is_none() || output.len() > source.len() * 2 {
+        return None;
+    }
+    let index = |s: &str| {
+        s.char_indices()
+            .filter(|(_, c)| !matches!(c, '。' | '，'))
+            .unzip::<_, _, Vec<_>, Vec<_>>()
+    };
+    let (old, a) = index(source);
+    let (new, b) = index(output);
+    let diff = capture_diff_slices(Algorithm::Myers, &a, &b);
+    if get_diff_ratio(&diff, a.len(), b.len()) < 0.8 {
+        return None;
+    }
+    let (mut start, mut count) = (0, 0);
+    let mut out = String::with_capacity(source.len());
+    for op in diff {
+        let (tag, x, y) = op.as_tag_tuple();
+        if tag != DiffTag::Equal || x.len() < 4 {
+            continue;
+        }
+        for i in x.start + 2..x.end - 1 {
+            let j = y.start + (i - x.start);
+            let left = old[i - 1] + a[i - 1].len_utf8();
+            let proposed = &output[new[j - 1] + b[j - 1].len_utf8()..new[j]];
+            if &source[left..old[i]] == "。"
+                && matches!(proposed, "" | "，")
+                && a[i - 1..=i].iter().all(|c| matches!(c, '㐀'..='鿿'))
+            {
+                if proposed.is_empty()
+                    && (denial(&source[..left]).is_some()
+                        || source[old[i]..]
+                            .split(STOPS)
+                            .next()
+                            .and_then(prohibition)
+                            .is_some())
+                {
+                    continue;
+                }
+                out.push_str(&source[start..left]);
+                out.push_str(proposed);
+                start = old[i];
+                count += 1;
+            }
+        }
+    }
+    out.push_str(&source[start..]);
+    (count >= 2).then_some(out)
+}
+
 pub(super) fn validate(source: &str, proposed: &str, history: &str) -> String {
+    if re!(r"<\||\x1b|整理后|原文：|好的，以下|本次口述(内容)?(如下)?：|前文：").is_match(proposed)
+    {
+        return source.to_owned();
+    }
     // Keep word boundaries from dictation when the editor only resegmented letters.
     let runs = re!(r"[A-Za-z]+(?: +[A-Za-z]+)*");
     let mut heard = runs.find_iter(source);
@@ -207,12 +289,14 @@ pub(super) fn validate(source: &str, proposed: &str, history: &str) -> String {
                 .zip(new)
                 .map(|(a, b)| if accepted(a, b, history) { b } else { a })
                 .collect();
-            if accepted(source, &saved, history) {
+            if saved != source && accepted(source, &saved, history) {
                 return saved;
             }
         }
     }
-    source.to_owned()
+    pauses(source, &adjusted)
+        .filter(|s| accepted(source, s, history))
+        .unwrap_or_else(|| source.to_owned())
 }
 
 #[cfg(test)]

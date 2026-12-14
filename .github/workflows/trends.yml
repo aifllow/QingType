@@ -1,10 +1,12 @@
 name: 流行词候选
 on:
   schedule:
-    - cron: '37 2 * * 2'
+    - cron: '37 2 * * *'
   workflow_dispatch:
 
+concurrency: qingtype-trends-${{ github.ref }}
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -20,10 +22,28 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          examples/trends/watch dist/proposal | tee -a "$GITHUB_STEP_SUMMARY"
+          examples/trends/watch dist/proposal dist/research15/sources | tee -a "$GITHUB_STEP_SUMMARY"
           if [[ -s dist/proposal/lock.json ]]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
+      - name: 跳过同一提交已成功检查的相同词表
+        id: previous
+        if: github.event_name == 'schedule' && steps.watch.outputs.changed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=trends-observations&per_page=100" |
+            jq -r --arg sha "$GITHUB_SHA" '[.artifacts[] | select(.expired == false and .workflow_run.head_sha == $sha)] | max_by(.id).workflow_run.id // empty')
+          if [[ -z $run ]]; then exit 0; fi
+          conclusion=$(gh run view "$run" --json conclusion --jq .conclusion)
+          if [[ $conclusion == success ]]; then
+            gh run download "$run" -n trends-observations -D dist/previous
+            if cmp -s dist/{previous,proposal}/lock.json && cmp -s dist/{previous,proposal}/sources.json; then
+              echo 'repeat=true' >> "$GITHUB_OUTPUT"
+              echo "词表未变，沿用[上一次检查](https://github.com/$GITHUB_REPOSITORY/actions/runs/$run)。" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
       - name: 生成新词和退潮清单
-        if: steps.watch.outputs.changed == 'true'
+        if: steps.watch.outputs.changed == 'true' && steps.previous.outputs.repeat != 'true'
         id: compare
         shell: bash
         run: |
@@ -31,11 +51,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev \
             libadwaita-1-dev libibus-1.0-5 libpinyin15 libpinyin-data libimepinyin-dev libimecore-dev libfcitx5utils-dev libboost-dev libopencc1.1 \
             libopencc-data wamerican wget ca-certificates tar bzip2 jq
+          mkdir -p dist/observe
+          cp examples/words/sources.json dist/observe/baseline.json
+          examples/words/added dist/proposal/sources.json dist/research15/sources/pinyin.dict.yaml > dist/observe/added.txt
+          echo "万象新增 $(wc -l < dist/observe/added.txt) 个词形，仅供观察。" >> "$GITHUB_STEP_SUMMARY"
           cp dist/proposal/lock.json examples/trends/lock.json
           cp dist/proposal/sources.json examples/words/sources.json
           cargo test --release --locked --example build_words
           cargo run --release --locked --example build_words -- --fetch
-          mkdir -p dist/observe
           awk -F'\t' 'NR==1 || $5!="待审"' dist/research15/trends.tsv > dist/observe/observe.tsv
           cp dist/proposal/{lock,sources}.json docs/trends.md examples/trends/licenses.sha256 dist/observe/
           echo '观察清单见本次运行的趋势附件（trends-observations）。' >> "$GITHUB_STEP_SUMMARY"
@@ -49,7 +72,7 @@ jobs:
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: steps.watch.outputs.changed == 'true'
+        if: steps.watch.outputs.changed == 'true' && steps.previous.outputs.repeat != 'true'
         with:
           name: trends-observations
           path: dist/observe/

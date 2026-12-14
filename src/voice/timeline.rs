@@ -82,6 +82,18 @@ fn clipped(old: &str, full: &str, heard: &str) -> bool {
                 })))
 }
 
+// The streaming decoder may carry a syllable dropped or repeated by both CTC passes.
+fn syllable_gap(raw: &str, full: &str) -> bool {
+    if let Some(repeat) = raw.strip_prefix(full) {
+        return !repeat.is_empty() && repeat.len() < full.len() && full.ends_with(repeat);
+    }
+    let Some(gap @ 1..=3) = full.len().checked_sub(raw.len()) else {
+        return false;
+    };
+    (gap == 1 && full.ends_with(raw))
+        || (2..=raw.len() - 2).any(|i| raw[..i] == full[..i] && raw[i..] == full[i + gap..])
+}
+
 fn expand<'a>(base: &Track, i: usize, alt: &Track, live: &'a Track) -> Option<&'a str> {
     let old = &base.0[i];
     let a = alt.at(old.1, 60)?;
@@ -89,8 +101,8 @@ fn expand<'a>(base: &Track, i: usize, alt: &Track, live: &'a Track) -> Option<&'
     let l = live.at(old.1.saturating_add(280), 180)?;
     let w = &l.0;
     let raw = &old.0;
-    let gap = w.len().checked_sub(raw.len())?;
-    if !(2..=5).contains(&gap)
+    if w == raw
+        || (raw.len() > 16 && w.len() > 16)
         || !w.bytes().all(|b| b.is_ascii_lowercase())
         || l.2.abs_diff(a.2.saturating_add(340)) > 220
         || !terms::ENGLISH.words.contains(w)
@@ -98,6 +110,22 @@ fn expand<'a>(base: &Track, i: usize, alt: &Track, live: &'a Track) -> Option<&'
     {
         return None;
     }
+    if old.2 > old.1
+        && old.2.abs_diff(a.2) <= 60
+        && (a.0 == *raw || a.0 == *w)
+        && !matches!(
+            w.as_str(),
+            "nothing" | "nobody" | "nowhere" | "neither" | "nor"
+        )
+        && syllable_gap(raw, w)
+        && !terms::established(raw)
+        && lexicon::current().lookup(raw).is_none()
+    {
+        return Some(w);
+    }
+    let gap @ 2..=5 = w.len().checked_sub(raw.len())? else {
+        return None;
+    };
     if a.2.saturating_sub(old.2) >= 180
         && clipped(raw, w, &a.0)
         && base
@@ -178,7 +206,7 @@ pub(super) fn restore(text: &mut String, tracks: &[Track], reserved: &[&str]) {
             }
         }
         let raw = m.as_str();
-        if !(4..=16).contains(&m.len())
+        if !(4..=24).contains(&m.len())
             || !raw.bytes().all(|b| b.is_ascii_alphabetic())
             || !raw[1..].bytes().all(|b| b.is_ascii_lowercase())
             || (raw != word.0 && m.start() != 0)
@@ -186,6 +214,7 @@ pub(super) fn restore(text: &mut String, tracks: &[Track], reserved: &[&str]) {
             continue;
         }
         if let Some(new) = expand(base, i, alt, live)
+            && (raw == word.0 || raw.as_bytes()[0].eq_ignore_ascii_case(&new.as_bytes()[0]))
             && !terms::protected_english(&word.0, reserved)
             && !terms::protected_english(new, reserved)
             && !terms::literal(text, *m)
@@ -198,7 +227,8 @@ pub(super) fn restore(text: &mut String, tracks: &[Track], reserved: &[&str]) {
             && lexicon::current().canonical(&word.0).is_none()
             && lexicon::current().canonical(new).is_none_or(|n| n == new)
         {
-            text.replace_range(m.start() + 1..m.end(), &new[1..]);
+            let keep = usize::from(raw != word.0);
+            text.replace_range(m.start() + keep..m.end(), &new[keep..]);
             return;
         }
     }
@@ -247,6 +277,40 @@ mod tests {
             tracks[2] = bad;
             assert_eq!(result("用 rate 来", &tracks, &[]), "用 rate 来");
         }
+    }
+
+    #[test]
+    fn reuses_aligned_subwords_only_for_unknown_spellings() {
+        let aligned = |raw, full| {
+            [
+                track(raw, &[300, 480]),
+                track(raw, &[300, 480]),
+                track(full, &[580, 820]),
+            ]
+        };
+        for (raw, full) in [
+            ("fe|ing", "feel|ing"),
+            ("vid|eoo", "vid|eo"),
+            ("tu|dy", "stu|dy"),
+            ("application|plication", "app|lication"),
+        ] {
+            let tracks = aligned(raw, full);
+            let raw = raw.replace('|', "");
+            let full = full.replace('|', "");
+            assert_eq!(result(&raw, &tracks, &[]), full);
+            assert_eq!(result(&raw, &tracks, &[&raw]), raw);
+            assert_eq!(result(&raw, &tracks, &[&full]), raw);
+        }
+        let mut tracks = aligned("fe|ing", "feel|ing");
+        assert_eq!(result("Feing", &tracks, &[]), "Feeling");
+        tracks[1] = track("fe|ing", &[300, 660]);
+        assert_eq!(result("feing", &tracks, &[]), "feing");
+        assert_eq!(result("Tudy", &aligned("tu|dy", "stu|dy"), &[]), "Tudy");
+        assert_eq!(result("plan", &aligned("pl|an", "pl|ain"), &[]), "plan");
+        assert_eq!(
+            result("othing", &aligned("ot|hing", "not|hing"), &[]),
+            "othing"
+        );
     }
 
     #[test]
