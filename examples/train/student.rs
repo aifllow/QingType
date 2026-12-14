@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const D: usize = 16;
-pub const MAX: usize = 12;
+pub const MAX: usize = 16;
 pub type Row = [f32; D];
 pub type Matrix = [Row; D];
 

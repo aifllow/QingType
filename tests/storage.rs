@@ -27,6 +27,53 @@ fn isolated(name: &str) -> bool {
     true
 }
 
+#[test]
+fn settings_transactions() {
+    if !isolated("settings_transactions") {
+        return;
+    }
+    use config::Settings;
+    use std::sync::mpsc;
+
+    let (ready, start) = mpsc::channel();
+    let (done, wait) = mpsc::channel();
+    let editor = std::thread::spawn(move || {
+        Settings::update(|p| {
+            p.learn = false;
+            p.phrases.insert("shfg".into(), "稍后发给你".into());
+            ready.send(()).unwrap();
+            let _ = wait.recv_timeout(Duration::from_millis(100));
+            Ok(())
+        })
+    });
+    start.recv().unwrap();
+    Settings::update(|p| {
+        p.mode = "full".into();
+        Ok(())
+    })
+    .unwrap();
+    let _ = done.send(());
+    editor.join().unwrap().unwrap();
+    let p = Settings::load();
+    assert_eq!(p.mode, "full");
+    assert!(!p.learn);
+    assert_eq!(p.phrases["shfg"], "稍后发给你");
+
+    let file = config::data().join("settings.json");
+    let before = fs::read(&file).unwrap();
+    assert!(
+        Settings::update(|p| {
+            p.phrases.clear();
+            Err("取消".into())
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(&file).unwrap(), before);
+    fs::write(&file, "{").unwrap();
+    assert!(Settings::update(|_| Ok(())).is_err());
+    assert_eq!(fs::read_to_string(file).unwrap(), "{");
+}
+
 fn flush(learner: &mut text::Learner, expected: bool) {
     let path = config::data().join("word-habits.json");
     assert!(learner.pending());

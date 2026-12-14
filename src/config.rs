@@ -41,8 +41,11 @@ pub(crate) fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     Ok(())
 }
 pub(crate) fn lock() -> io::Result<File> {
-    fs::create_dir_all(data())?;
-    let file = File::open(data())?;
+    lock_dir(&data())
+}
+fn lock_dir(dir: &Path) -> io::Result<File> {
+    fs::create_dir_all(dir)?;
+    let file = File::open(dir)?;
     file.lock()?;
     Ok(file)
 }
@@ -183,10 +186,14 @@ impl Settings {
             ..Self::default()
         })
     }
-    pub fn save(&self) -> Result<(), String> {
+    pub fn update(edit: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<Self, String> {
         let path = prefs();
-        Self::parse(&path).map_err(|_| "设置文件损坏，已保留原件".to_string())?;
-        write(&path, self).map_err(|e| e.to_string())
+        let _guard = lock_dir(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let mut next = Self::parse(&path).map_err(|_| "设置文件损坏，已保留原件")?;
+        edit(&mut next)?;
+        next.voice_hold = next.voice_gesture == "hold";
+        write(&path, &next).map_err(|e| e.to_string())?;
+        Ok(next)
     }
     pub fn shared(&self) -> bool {
         self.learn && self.shared_learning && self.use_context

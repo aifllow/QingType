@@ -25,15 +25,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Path::new(folder),
             )?
         }
-        [cmd, dict, exclude] if cmd == "prepare" => {
+        [cmd, dict, exclude] if matches!(cmd.as_str(), "prepare" | "prepare-long") => {
+            let limit = if cmd == "prepare" { 12 } else { student::MAX };
             let mut corpus = String::new();
             io::stdin().read_to_string(&mut corpus)?;
             let corpus = convert::simplified(&corpus).ok_or("缺少 OpenCC")?;
-            prepare::phrases(Path::new(dict), &corpus, &fs::read_to_string(exclude)?)?;
+            prepare::phrases(Path::new(dict), &corpus, &fs::read_to_string(exclude)?, limit, io::stdout().lock())?;
         }
         [cmd, dir] if cmd == "graph" => graph::run(Path::new(dir))?,
         [cmd] if cmd == "decode" => decode()?,
-        _ => return Err("用法　train prepare 词表目录 排除摘要 | graph 词表目录 | decode | fit 样本 词表目录 教师标注 输出目录 | evaluate 样本 模型".into()),
+        _ => return Err("用法　train prepare[-long] 词表目录 排除摘要 | graph 词表目录 | decode | fit 样本 词表目录 教师标注 输出目录 | evaluate 样本 模型".into()),
     }
     Ok(())
 }
@@ -70,7 +71,6 @@ fn evaluate(data: &str, model: &Path) -> io::Result<()> {
     let mut base = 0;
     let mut hits = 0;
     let mut lost = 0;
-    let mut n = 0;
     let mut times = Vec::new();
     for line in data.lines() {
         let row: Vec<_> = line.split('\t').collect();
@@ -85,19 +85,19 @@ fn evaluate(data: &str, model: &Path) -> io::Result<()> {
         let start = std::time::Instant::now();
         let i = student.rank(&syllables, &words).unwrap_or(0);
         times.push(start.elapsed().as_nanos());
-        n += 1;
         seen += usize::from(words.contains(&gold));
         base += usize::from(words[0] == gold);
         hits += usize::from(words[i] == gold);
         lost += usize::from(words[0] == gold && i != 0);
     }
+    let n = times.len();
     if n == 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     times.sort_unstable();
     println!(
         "校验 {n} 组  候选含正确答案 {seen}  首选 {base} → {hits}  损失 {lost}  排序 P95 {:.4} ms",
-        times[95 * n / 100] as f64 / 1e6
+        times[(95 * n).div_ceil(100) - 1] as f64 / 1e6
     );
     Ok(())
 }

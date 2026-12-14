@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs,
+    fs, io,
     path::Path,
 };
 
@@ -12,7 +12,13 @@ pub(super) fn pinyin(sound: &str) -> String {
         .collect()
 }
 
-pub fn phrases(root: &Path, corpus: &str, blocked: &str) -> std::io::Result<()> {
+pub fn phrases(
+    root: &Path,
+    corpus: &str,
+    blocked: &str,
+    limit: usize,
+    mut output: impl io::Write,
+) -> io::Result<()> {
     let mut readings: HashMap<String, (u32, String)> = HashMap::new();
     for file in ["zi", "jichu"] {
         let raw = fs::read_to_string(root.join(format!("{file}.dict.yaml")))?;
@@ -44,8 +50,8 @@ pub fn phrases(root: &Path, corpus: &str, blocked: &str) -> std::io::Result<()> 
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     }) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
             "排除表应为每行一个小写 SHA-256",
         ));
     }
@@ -63,11 +69,13 @@ pub fn phrases(root: &Path, corpus: &str, blocked: &str) -> std::io::Result<()> 
         include_str!("../quality/ready/initials.tsv"),
         include_str!("../quality/ready/typo.tsv"),
         include_str!("../quality/ready/xiaohe.tsv"),
+        include_str!("../quality/ready/key-errors.tsv"),
+        include_str!("../quality/ready/messages.tsv"),
     ]
     .into_iter()
     .flat_map(str::lines)
     {
-        exclude.insert(hash(line.split_once('\t').unwrap().1));
+        exclude.insert(hash(line.rsplit_once('\t').unwrap().1));
     }
     let mut records = BTreeMap::new();
     for line in corpus.lines() {
@@ -77,7 +85,7 @@ pub fn phrases(root: &Path, corpus: &str, blocked: &str) -> std::io::Result<()> 
             continue;
         };
         let text = text.trim_end_matches(['。', '！', '？', '!', '?']);
-        if !(12..=36).contains(&text.len())
+        if !(12..=3 * limit).contains(&text.len())
             || !text.chars().all(|c| ('一'..='鿿').contains(&c))
             || exclude.contains(&hash(text))
         {
@@ -100,7 +108,42 @@ pub fn phrases(root: &Path, corpus: &str, blocked: &str) -> std::io::Result<()> 
         }
     }
     for (word, (id, keys)) in records {
-        println!("{word}\t{keys}\t{id}");
+        writeln!(output, "{word}\t{keys}\t{id}")?;
     }
     Ok(())
+}
+
+#[test]
+fn training_excludes_both_fixture_formats_and_respects_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let short = "今天下午我们去公园看荷花";
+    let long = "今天下午我们一起去公园看荷花好吗";
+    let corpus = format!(
+        "1\tcmn\t我还没收到退款。\n2\tcmn\t麻烦先帮我确认一下送货地址\n3\tcmn\t{short}\n4\tcmn\t{long}\n5\tcmn\t{long}呀"
+    );
+    let chars: String = corpus
+        .chars()
+        .filter(|c| ('一'..='鿿').contains(c))
+        .map(|c| format!("{c}\ta\t1\n"))
+        .collect();
+    fs::write(dir.path().join("zi.dict.yaml"), chars).unwrap();
+    fs::write(dir.path().join("jichu.dict.yaml"), "").unwrap();
+    for limit in [12, super::student::MAX] {
+        let mut output = Vec::new();
+        phrases(dir.path(), &corpus, "", limit, &mut output).unwrap();
+        let data = String::from_utf8(output).unwrap();
+        let mut words: Vec<_> = data
+            .lines()
+            .map(|row| row.split_once('\t').unwrap().0)
+            .collect();
+        words.sort_by_key(|s| s.len());
+        assert_eq!(
+            words,
+            if limit == 12 {
+                vec![short]
+            } else {
+                vec![short, long]
+            }
+        );
+    }
 }

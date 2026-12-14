@@ -690,12 +690,12 @@ impl Composer {
                     && !self.transient
                     && self.prose
                     && items.is_empty();
-                let agreed = items.is_empty()
-                    && !self.literal_context
-                    && self
-                        .sentences
-                        .as_mut()
-                        .is_some_and(|s| s.combine(&raw, &mut best, expanded));
+                let (agreed, margin) = self
+                    .sentences
+                    .as_mut()
+                    .filter(|_| items.is_empty() && !self.literal_context)
+                    .map(|s| s.combine(&raw, &mut best, expanded))
+                    .unwrap_or_default();
                 if items.is_empty() && self.prefs.semantic {
                     let original = best.choices[0].clone();
                     let n = best.hint.split_whitespace().count();
@@ -712,9 +712,8 @@ impl Composer {
                             if review
                                 && let Some(alt) = best.choices.get(1)
                                 && alt.text.chars().count() == n
-                                && model.supports(&best.choices[0], alt)
                             {
-                                best.choices.swap(0, 1);
+                                model.review(&mut best.choices, 1, margin);
                             }
                         }
                         Ranking::Uer(model) if !agreed || !prefix.is_empty() => {

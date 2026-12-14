@@ -48,6 +48,7 @@ pub fn check() -> Result<Option<String>, String> {
 }
 
 fn remind() {
+    super::industry::schedule();
     if lexicon::due() {
         gio::spawn_blocking(|| lexicon::sync(true));
     }

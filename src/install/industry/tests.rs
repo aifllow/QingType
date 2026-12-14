@@ -94,6 +94,57 @@ fn industry() {
         assert!(!p.info.path().exists());
     }
     assert!(lookup("shijian").is_empty());
+    repair_and_update();
+}
+
+fn repair_and_update() {
+    assert!(claim());
+    assert!(!claim());
+    let (a, bytes) = pack("task", 1, "事件", 50);
+    let (b, old) = pack("time", 1, "实践", 30);
+    let (next, new) = pack("time", 2, "时间", 90);
+    store(a.clone(), &bytes, false).unwrap();
+    store(b, &old, false).unwrap();
+    let mut broken = bytes.clone();
+    broken[0] ^= 1;
+    fs::write(a.path(), &broken).unwrap();
+    assert_eq!(list().unwrap().iter().filter(|r| r.broken).count(), 1);
+    let serve = |repair: bool| {
+        sync_from(|name, _| match name {
+            CATALOG => Ok(serde_json::to_vec(&[&a, &next]).unwrap()),
+            "task/1.json" if repair => Ok(bytes.clone()),
+            "task/1.json" => Ok(broken.clone()),
+            "time/2.json" => Ok(new.clone()),
+            _ => panic!("意外请求 {name}"),
+        })
+    };
+    assert!(serve(false).is_err());
+    assert!(!reminder::cache(CHECK).exists());
+    assert_eq!(installed().unwrap()["time"].info.version, 2);
+    let (conflict, _) = pack("task", 1, "石碱", 50);
+    assert!(
+        sync_from(|name, _| {
+            assert_eq!(name, CATALOG);
+            Ok(serde_json::to_vec(&[&conflict, &next]).unwrap())
+        })
+        .is_err()
+    );
+    assert!(!reminder::cache(CHECK).exists());
+    assert_eq!(serve(true).unwrap(), 1);
+    assert!(reminder::cache(CHECK).exists());
+    assert_eq!(fs::read(a.path()).unwrap(), bytes);
+    assert!(list().unwrap().iter().all(|r| !r.broken));
+    assert_eq!(serve(true).unwrap(), 0);
+    configure("task", Some(false)).unwrap();
+    fs::remove_file(a.path()).unwrap();
+    assert_eq!(serve(true).unwrap(), 0);
+    assert!(!a.path().exists());
+    Settings::update(|p| {
+        p.check_updates = false;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(sync_from(|_, _| panic!("已关闭自动更新")).unwrap(), 0);
 }
 
 #[test]

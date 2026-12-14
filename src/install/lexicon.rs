@@ -74,9 +74,6 @@ pub fn sync(automatic: bool) -> Result<bool, String> {
         }
         None => false,
     };
-    if automatic {
-        let _ = super::industry::sync();
-    }
     let _ = config::write(&reminder::cache(STAMP), &lexicon::current().version);
     Ok(changed)
 }

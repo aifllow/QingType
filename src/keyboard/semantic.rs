@@ -359,8 +359,10 @@ fn confident(scores: &[f32]) -> bool {
     matches!(scores, [base, alt] if *alt >= 3.5 && alt - base >= 6.)
 }
 
-fn local_change(base: &Choice, alt: &Choice) -> Option<Vec<usize>> {
+fn differences(base: &Choice, alt: &Choice, wide: bool) -> Option<Vec<usize>> {
     if !matches!(base.span, super::Span::Parsed(_))
+        || !super::han(&base.text)
+        || !super::han(&alt.text)
         || base.mode != alt.mode
         || base.text.len() != alt.text.len()
         || [base, alt].iter().any(|c| {
@@ -375,21 +377,80 @@ fn local_change(base: &Choice, alt: &Choice) -> Option<Vec<usize>> {
     {
         return None;
     }
-    let mut edits = base
+    let positions: Vec<_> = base
         .text
         .chars()
         .zip(alt.text.chars())
         .enumerate()
-        .filter_map(|(i, (a, b))| (a != b).then_some(i));
-    let first = edits.next()?;
-    let mut positions = vec![first];
-    if let Some(second) = edits.next() {
-        if second != first + 1 || edits.next().is_some() {
-            return None;
-        }
-        positions.push(second);
+        .filter_map(|(i, (a, b))| (a != b).then_some(i))
+        .collect();
+    if positions.is_empty() || positions.len() > 5 {
+        return None;
     }
-    Some(positions)
+    (is_local(&positions) || wide).then_some(positions)
+}
+
+fn is_local(positions: &[usize]) -> bool {
+    matches!(positions, [_]) || matches!(positions, [a,b] if *a + 1 == *b)
+}
+
+fn mean(xs: &[f32]) -> f32 {
+    xs.iter().sum::<f32>() / xs.len() as f32
+}
+
+fn decide(choices: &mut Vec<Choice>, target: usize, pos: &[usize], logits: &[f32], margin: f32) {
+    let (left, right) = logits.split_at(pos.len());
+    let avg = [mean(left), mean(right)];
+    let gain = avg[1] - avg[0];
+    let consistent = left
+        .iter()
+        .zip(right)
+        .all(|(a, b)| *b >= 2.5 && b - a >= if *a > 4. { 5. } else { 2. });
+    if is_local(pos) {
+        let strong = avg[1] >= 8. || avg[0] <= 0. && avg[1] >= 4.5;
+        if confident(&avg) || margin >= 0.3 && strong && consistent && gain >= 4.5 {
+            choices.swap(0, target);
+        }
+        return;
+    }
+    if margin >= 0.3 && consistent && gain >= 3.5 && avg[1] >= 3.5 {
+        choices.swap(0, target);
+        return;
+    }
+
+    let (base, alt) = (&choices[0], &choices[target]);
+    let mut text = base.text.clone();
+    let mut start = 0;
+    for run in pos.chunk_by(|a, b| *a + 1 == *b) {
+        let end = start + run.len();
+        let score = mean(&right[start..end]);
+        let gain = score - mean(&left[start..end]);
+        if score >= 3.5 && gain >= 3.5 || score >= 6. && gain >= 1.5 {
+            // Both complete hypotheses are aligned Han strings.
+            let width = '字'.len_utf8();
+            let range = run[0] * width..(run[0] + run.len()) * width;
+            text.replace_range(range.clone(), &alt.text[range]);
+        }
+        start = end;
+    }
+    if choices.iter().any(|c| c.text == text)
+        || !super::preserves_markers(&base.text, &text)
+        || super::sentence::drops_phrase(&base.text, &text)
+    {
+        return;
+    }
+    let proposal = Choice::new(text, base.mode);
+    let page = super::PAGE.min(choices.len());
+    if let Some(slot) = (1..page).rev().find(|&i| {
+        i != target
+            && matches!(choices[i].span, super::Span::Parsed(_))
+            && choices[i].corrected.is_empty()
+    }) {
+        let old = std::mem::replace(&mut choices[slot], proposal);
+        choices.insert(page, old);
+    } else {
+        choices.insert(page, proposal);
+    }
 }
 
 impl Model {
@@ -456,13 +517,14 @@ impl Model {
         self.predictions.borrow_mut().clear();
     }
 
-    fn scores(
+    fn logits<'a>(
         &self,
         prefix: &str,
-        choices: &[Choice],
+        choices: impl IntoIterator<Item = &'a Choice>,
         positions: &[usize],
         next: Option<&[usize]>,
     ) -> Option<Vec<f32>> {
+        let mut choices = choices.into_iter().peekable();
         let prefix = tail(prefix, 12);
         let origin = prefix.chars().count();
         let start = (origin + positions[0]).saturating_sub(12);
@@ -476,7 +538,7 @@ impl Model {
         let id = |c: char| self.ids.get(c.encode_utf8(&mut [0; 4]) as &str).copied();
         for ch in prefix
             .chars()
-            .chain(choices[0].text.chars())
+            .chain(choices.peek()?.text.chars())
             .skip(start)
             .take(end - start)
         {
@@ -526,17 +588,14 @@ impl Model {
                 e.insert(result)
             }
         };
-        choices
-            .iter()
-            .map(|item| {
-                let mut sum = 0.;
-                for (&p, row) in positions.iter().zip(y.as_chunks::<D>().0) {
-                    let i = id(item.text.chars().nth(p)?)?;
-                    sum += dot(&self.word(i)?, row) + self.bias[i];
-                }
-                Some(sum / positions.len() as f32)
-            })
-            .collect()
+        let mut result = Vec::with_capacity(choices.size_hint().0 * positions.len());
+        for choice in choices {
+            for (&p, row) in positions.iter().zip(y.as_chunks::<D>().0) {
+                let i = id(choice.text.chars().nth(p)?)?;
+                result.push(dot(&self.word(i)?, row) + self.bias[i]);
+            }
+        }
+        Some(result)
     }
 
     fn word(&self, i: usize) -> Option<[f32; D]> {
@@ -583,12 +642,18 @@ impl Model {
         Some(y)
     }
 
-    pub(super) fn supports(&self, base: &Choice, alt: &Choice) -> bool {
-        let Some(positions) = local_change(base, alt) else {
-            return false;
+    pub(super) fn review(&self, choices: &mut Vec<Choice>, target: usize, margin: Option<f32>) {
+        let (base, alt) = (&choices[0], &choices[target]);
+        let Some(pos) = differences(base, alt, margin.is_some()) else {
+            return;
         };
-        self.scores("", &[base.clone(), alt.clone()], &positions, None)
-            .is_some_and(|s| confident(&s))
+        let margin = margin.unwrap_or_default();
+        if margin < 0.3 && pos.len() > 2 {
+            return;
+        }
+        if let Some(pair) = self.logits("", [base, alt], &pos, None) {
+            decide(choices, target, &pos, &pair, margin);
+        }
     }
 
     pub fn promote(&self, prefix: &str, choices: &mut Vec<Choice>, n: usize) {
@@ -675,9 +740,10 @@ impl Model {
             } else {
                 None
             };
-            let Some(scores) = self.scores(prefix, group, positions, next) else {
+            let Some(logits) = self.logits(prefix, group, positions, next) else {
                 continue;
             };
+            let scores: Vec<_> = logits.chunks_exact(positions.len()).map(mean).collect();
             let (i, &score) = scores
                 .iter()
                 .enumerate()
@@ -751,6 +817,7 @@ fn projection_handles_partial_tiles_and_bias() {
 
 #[test]
 fn long_comparisons_need_one_local_unprotected_change() {
+    let local_change = |base: &Choice, alt: &Choice| differences(base, alt, false);
     let pair = |s: &str| Choice::native(s.into(), super::Mode::Full, super::Span::Parsed(36));
     let base = pair("请把明天的会议时简发给我");
     let alt = pair("请把明天的会议时间发给我");
@@ -811,4 +878,41 @@ fn dot_includes_short_vectors_and_tails() {
             a[..n].iter().map(|x| x * x).sum::<f32>()
         );
     }
+}
+
+#[cfg(test)]
+fn sentence(text: &str) -> Choice {
+    Choice::native(text.to_owned(), super::Mode::Full, super::Span::Parsed(32))
+}
+
+#[test]
+fn keep_both_readings_when_only_one_span_is_supported() {
+    let mut options = [
+        "等你到了车站我在出门去接你",
+        "等你到了车展我再出门去接你",
+        "等你到了车站我在出门去接泥",
+        "等你到了车站我在出门去接妳",
+        "等你到了车站我在出门去解腻",
+    ]
+    .map(sentence)
+    .to_vec();
+    let (a, b) = (options[0].text.clone(), options[1].text.clone());
+    decide(&mut options, 1, &[5, 7], &[7., 4., 2., 9.], 0.4);
+    assert_eq!(options[0].text, a);
+    assert_eq!(options[1].text, b);
+    assert_eq!(options[4].text, "等你到了车站我再出门去接你");
+    assert_eq!(options.len(), 6);
+    decide(&mut options, 1, &[5, 7], &[7., 4., 2., 9.], 0.4);
+    assert_eq!(options.len(), 6);
+}
+
+#[test]
+fn a_strong_edit_cannot_override_a_weak_one() {
+    let original = "莎拉夏天的时候派了那张山的照片";
+    let mut options = vec![
+        sentence(original),
+        sentence("沙拉夏天的时候拍了那张山的照片"),
+    ];
+    decide(&mut options, 1, &[0, 7], &[5.8, 2.5, 7.4, 12.8], 1.0);
+    assert_eq!(options[0].text, original);
 }

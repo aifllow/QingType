@@ -173,6 +173,7 @@ fn dictionary(popover: &gtk::Popover) -> gtk::Box {
             button.set_sensitive(true);
         });
     };
+    crate::install::industry::schedule();
     if lexicon::due() {
         run(&refresh, true);
     }

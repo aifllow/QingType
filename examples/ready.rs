@@ -18,7 +18,7 @@ use std::{
     time::Instant,
 };
 
-const USAGE: &str = "ready --check
+const USAGE: &str = "ready --check [--context UER目录 --spelling 拼写索引.json]
 ready [--full] [--context 语境模型目录] [--spelling 拼写索引.json] [--packs 行业词库目录] [--details] 样本.tsv
 样本每行「拼音按键<Tab>目标文本」。默认小鹤优先，--full 全拼优先，均自动识别另一种拼法。
 仅加载指定的语境模型和行业包，不读取个人资料。--details 将逐句结果写到标准错误。";
@@ -54,36 +54,43 @@ fn main() -> Result {
     let mut prefs = Settings {
         learn: false,
         shared_learning: false,
-        semantic: false,
         ..Settings::default()
     };
+    let check = args.next_if(|s| s == "--check").is_some();
+    if check && (!prefs.semantic || !prefs.correct || prefs.mode != "double") {
+        return Err("默认语境选词、拼写建议或优先布局发生变化".into());
+    }
+    prefs.semantic = false;
     let mut file = None;
     let mut details = false;
     let mut require_uer = false;
     let data = config::data();
     // Refuse to run in an existing profile even if --worker is supplied manually.
     fs::create_dir(&data)?;
-    if args.peek().is_some_and(|s| s == "--check") {
-        if args.count() != 1 {
-            return Err(USAGE.into());
-        }
+    if check && args.peek().is_none() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/quality/ready");
-        for (group, count, first, five) in [
-            ("full", 120, 67, 97),
-            ("xiaohe", 40, 25, 36),
-            ("typo", 40, 3, 13),
-            ("initials", 40, 0, 0),
+        for (group, mode, count, first, five) in [
+            ("full", "double", 120, 67, 97),
+            ("xiaohe", "double", 40, 25, 36),
+            ("typo", "double", 40, 3, 13),
+            ("initials", "double", 40, 0, 0),
+            ("initials", "full", 40, 5, 9),
         ] {
-            println!("{group}");
-            let path = root.join(format!("{group}.tsv"));
-            let (n, hits, top, direct) = evaluate(&path, prefs.clone(), false, false)?;
+            println!("{group} ({mode})");
+            prefs.mode = mode.into();
+            let input = fs::read_to_string(root.join(format!("{group}.tsv")))?;
+            let (n, hits, top, direct) =
+                evaluate(&rows(&input)?, prefs.clone(), false, false, &[])?;
             if n != count || hits < first || top < five || direct < first {
-                return Err(format!("{group} 样本数或候选命中未通过检查").into());
+                return Err(format!("{group} ({mode}) 样本数或候选命中未通过检查").into());
             }
         }
         return Ok(());
     }
     while let Some(arg) = args.next() {
+        if check && !matches!(arg.to_str(), Some("--context" | "--spelling")) {
+            return Err(USAGE.into());
+        }
         match arg.to_str() {
             Some("--full") => prefs.mode = "full".into(),
             Some("--details") => details = true,
@@ -100,7 +107,7 @@ fn main() -> Result {
                     qingyan::install::industry::install(&dir, &pack.id)?;
                 }
             }
-            Some("--spelling") => {
+            Some("--spelling") if !data.join("spelling.json").exists() => {
                 let src = PathBuf::from(args.next().ok_or(USAGE)?);
                 let bytes = fs::read(src)?;
                 let words: std::collections::HashMap<String, u32> = serde_json::from_slice(&bytes)?;
@@ -114,10 +121,37 @@ fn main() -> Result {
             _ => return Err(USAGE.into()),
         }
     }
+    if check {
+        if !prefs.semantic || !data.join("spelling.json").is_file() {
+            return Err(USAGE.into());
+        }
+        return messages(prefs);
+    }
     if require_uer && !prefs.semantic {
         return Err("长句复核需要 --context".into());
     }
-    evaluate(&file.ok_or(USAGE)?, prefs, details, require_uer).map(|_| ())
+    let input = fs::read_to_string(file.ok_or(USAGE)?)?;
+    evaluate(&rows(&input)?, prefs, details, require_uer, &[]).map(|_| ())
+}
+
+fn messages(mut prefs: Settings) -> Result {
+    // 1.14.1 的逐句底线。1 保持首选，5 保持前五，0 不限定名次。
+    const LIMITS: [usize; 24] = [
+        1, 5, 5, 5, 0, 1, 5, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 5, 1, 1, 1, 1, 1,
+    ];
+    for (index, mode) in ["full", "double"].into_iter().enumerate() {
+        let cases: Vec<_> = include_str!("quality/ready/messages.tsv")
+            .lines()
+            .map(|line| {
+                let (full, rest) = line.split_once('\t').unwrap();
+                let (double, target) = rest.split_once('\t').unwrap();
+                ([full, double][index], target)
+            })
+            .collect();
+        prefs.mode = mode.into();
+        evaluate(&cases, prefs.clone(), false, true, &LIMITS)?;
+    }
+    Ok(())
 }
 
 fn rows(text: &str) -> Result<Vec<(&str, &str)>> {
@@ -227,14 +261,16 @@ fn edits(output: &str, target: &str) -> usize {
 }
 
 fn evaluate(
-    path: &Path,
+    cases: &[(&str, &str)],
     prefs: Settings,
     details: bool,
     require_uer: bool,
+    limits: &[usize],
 ) -> Result<(usize, usize, usize, usize)> {
-    let input = fs::read_to_string(path)?;
-    let cases = rows(&input)?;
     let n = cases.len();
+    if !limits.is_empty() && limits.len() != n {
+        return Err("消息样本数量已变化，请复核逐句底线".into());
+    }
     quality::load_lexicon()?;
     let start = Instant::now();
     let mut c = Composer::new(prefs)?;
@@ -290,6 +326,14 @@ fn evaluate(
         let done = c.is_empty() && result.is_some();
         let out = result.as_deref().unwrap_or("");
         let exact = done && out == target;
+        if let Some(&limit) = limits.get(i) {
+            if !done || out != top {
+                return Err(format!("第 {} 条消息首选与上屏不一致", i + 1).into());
+            }
+            if limit > 0 && rank.is_none_or(|r| r >= limit) {
+                return Err(format!("第 {} 条消息「{target}」未进入前 {limit} 名", i + 1).into());
+            }
+        }
         incomplete += usize::from(!done);
         changes += edits(out, target);
         chars += target.chars().count();

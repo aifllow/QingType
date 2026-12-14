@@ -311,13 +311,14 @@ impl Engine {
         self.indicate("", "");
     }
     fn switch_mode(&mut self) {
-        let mut p = Settings::load();
-        let next = Mode::from(p.mode.as_str()).other();
-        p.mode = next.as_str().into();
-        if p.save().is_err() {
+        let Ok(p) = Settings::update(|p| {
+            p.mode = Mode::from(p.mode.as_str()).other().as_str().into();
+            Ok(())
+        }) else {
             self.notice("设置未保存");
             return;
-        }
+        };
+        let next = Mode::from(p.mode.as_str());
         self.composer.prefs = p;
         self.menu();
         if self.composer.is_empty() {

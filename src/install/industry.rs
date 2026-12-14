@@ -12,13 +12,14 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
 
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "行业词库校验失败";
 const CATALOG: &str = "catalog.json";
+const CHECK: &str = "industry-v2-check.json";
 const LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -85,10 +86,23 @@ impl Item {
         format!("{}/{}.json", self.id, self.version)
     }
 
+    fn compatible_with(&self, installed: &Self) -> bool {
+        self.version > installed.version
+            || self.version == installed.version && self.sha256 == installed.sha256
+    }
+
+    fn matches(&self, bytes: &[u8]) -> bool {
+        bytes.len() == self.size
+            && glib::compute_checksum_for_data(glib::ChecksumType::Sha256, bytes)
+                .is_some_and(|digest| digest.eq_ignore_ascii_case(&self.sha256))
+    }
+
+    fn intact(&self) -> bool {
+        read(&self.path(), self.size).is_ok_and(|bytes| self.matches(&bytes))
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<Table> {
-        let digest =
-            glib::compute_checksum_for_data(glib::ChecksumType::Sha256, bytes).ok_or(INVALID)?;
-        if bytes.len() != self.size || !digest.eq_ignore_ascii_case(&self.sha256) {
+        if !self.matches(bytes) {
             return Err(INVALID.into());
         }
         let pack: Pack = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
@@ -136,8 +150,19 @@ fn installed() -> Result<Installed> {
     Ok(packs)
 }
 
-pub(crate) fn list() -> Result<Vec<(Item, Option<Local>)>> {
+pub(crate) struct Listing {
+    pub info: Item,
+    pub saved: Option<Local>,
+    pub broken: bool,
+}
+
+pub(crate) fn list() -> Result<Vec<Listing>> {
     let mut local = installed()?;
+    let row = |info, saved: Option<Local>| Listing {
+        broken: saved.as_ref().is_some_and(|p| !p.info.intact()),
+        info,
+        saved,
+    };
     let entries = read(&catalog(), LIMIT)
         .and_then(|bytes| parse(&bytes))
         .unwrap_or_default();
@@ -145,10 +170,10 @@ pub(crate) fn list() -> Result<Vec<(Item, Option<Local>)>> {
         .into_iter()
         .map(|info| {
             let saved = local.remove(&info.id);
-            (info, saved)
+            row(info, saved)
         })
         .collect();
-    rows.extend(local.into_values().map(|p| (p.info.clone(), Some(p))));
+    rows.extend(local.into_values().map(|p| row(p.info.clone(), Some(p))));
     Ok(rows)
 }
 
@@ -200,11 +225,7 @@ fn store(item: Item, bytes: &[u8], automatic: bool) -> Result<bool> {
     if automatic && (old.is_none() || !enabled || !Settings::load().check_updates) {
         return Ok(false);
     }
-    if old.is_some_and(|p| {
-        item.version < p.info.version
-            || item.version == p.info.version && p.info.sha256 != item.sha256
-    }) || old.is_none() && packs.len() >= 32
-    {
+    if old.is_some_and(|p| !item.compatible_with(&p.info)) || old.is_none() && packs.len() >= 32 {
         return Err(INVALID.into());
     }
     let retired = old
@@ -249,7 +270,11 @@ fn fetch(path: &str, limit: usize) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn refresh() -> Result<Vec<Item>> {
-    let entries = parse(&fetch(CATALOG, LIMIT)?)?;
+    refresh_from(fetch)
+}
+
+fn refresh_from(get: impl Fn(&str, usize) -> Result<Vec<u8>>) -> Result<Vec<Item>> {
+    let entries = parse(&get(CATALOG, LIMIT)?)?;
     config::write(&catalog(), &entries).map_err(|_| "无法保存词库目录")?;
     Ok(entries)
 }
@@ -260,26 +285,62 @@ pub(crate) fn download(item: Item) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn schedule() {
+    if state().is_file() && reminder::stale(CHECK) {
+        gio::spawn_blocking(|| {
+            if installed().is_ok_and(|packs| packs.values().any(|p| p.enabled)) && claim() {
+                let _ = sync();
+            }
+        });
+    }
+}
+
+fn claim() -> bool {
+    let Ok(_guard) = config::lock() else {
+        return false;
+    };
+    let path = reminder::cache("industry-v2-attempt.json");
+    let recent = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < Duration::from_secs(3600));
+    !recent && config::write(&path, &true).is_ok()
+}
+
 pub fn sync() -> Result<usize> {
+    sync_from(fetch)
+}
+
+fn sync_from(get: impl Fn(&str, usize) -> Result<Vec<u8>>) -> Result<usize> {
     let subscribed = installed()?;
     if !subscribed.values().any(|p| p.enabled) || !Settings::load().check_updates {
         return Ok(0);
     }
     let mut changed = Ok(0);
-    for item in refresh()? {
-        if subscribed
-            .get(&item.id)
-            .is_some_and(|p| p.enabled && p.info.version < item.version)
+    for item in refresh_from(&get)? {
+        let Some(local) = subscribed.get(&item.id).filter(|p| p.enabled) else {
+            continue;
+        };
+        if !item.compatible_with(&local.info) {
+            changed = Err(INVALID.into());
+            continue;
+        }
+        if (item.version > local.info.version || !local.info.intact())
             && Settings::load().check_updates
             && installed()?.get(&item.id).is_some_and(|p| p.enabled)
         {
-            match fetch(&item.remote(), item.size).and_then(|bytes| store(item, &bytes, true)) {
+            match get(&item.remote(), item.size).and_then(|bytes| store(item, &bytes, true)) {
                 Ok(saved) => changed = changed.map(|n| n + usize::from(saved)),
                 Err(error) => changed = Err(error),
             }
         }
     }
-    changed
+    let changed = changed?;
+    if Settings::load().check_updates {
+        config::write(&reminder::cache(CHECK), &changed).map_err(|_| "无法保存行业词库检查记录")?;
+    }
+    Ok(changed)
 }
 
 type Stamp = (u64, i64, i64);

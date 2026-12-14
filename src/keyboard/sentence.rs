@@ -89,9 +89,6 @@ impl Sentences {
 
     pub fn extend(&mut self, hint: &str, choices: &mut Vec<Choice>, uer: Option<&super::Model>) {
         let canonical = window(hint);
-        if !self.parallel() {
-            return;
-        }
         let n = choices[0].text.chars().count();
         let count = n.min(WINDOW);
         let mode = choices[0].mode;
@@ -105,6 +102,7 @@ impl Sentences {
             return;
         }
         let mut buf = [0; 1024];
+        let mut review = None;
         for (index, (text, sound)) in self.decode(&canonical, &mut buf).enumerate() {
             if sound != canonical || !han(text) || text.chars().count() != count {
                 continue;
@@ -127,23 +125,22 @@ impl Sentences {
                 choices.insert(pos, Choice::new(full, mode));
                 pos += 1;
             }
-            if index == 0
-                && n <= WINDOW
-                && (1..PAGE).contains(&target)
-                && uer.is_some_and(|model| model.supports(&choices[0], &choices[target]))
-            {
-                choices.swap(0, target);
+            if index == 0 && n <= WINDOW && (1..PAGE).contains(&target) {
+                review = Some(target);
             }
             if pos == PAGE {
                 break;
             }
         }
+        if let (Some(model), Some(index)) = (uer, review) {
+            model.review(choices, index, Some(self.margin));
+        }
     }
 
-    pub fn combine(&mut self, raw: &str, r: &mut Reading, neural: bool) -> bool {
+    pub fn combine(&mut self, raw: &str, r: &mut Reading, neural: bool) -> (bool, Option<f32>) {
         let n = r.hint.split_whitespace().count();
         if !(4..=12).contains(&n) || r.choices[0].text.chars().count() != n {
-            return false;
+            return (false, None);
         }
         let canonical = r.hint.replace(' ', "'");
         let code = if r.mode == Mode::Full {
@@ -153,7 +150,7 @@ impl Sentences {
         };
         let resplit = r.mode == Mode::Full && !raw.contains('\'');
         let mut buf = [0; 1024];
-        let mut margin = 0.;
+        let mut lead = None;
         let mut lines = Vec::with_capacity(PAGE + 1);
         for (i, (text, sound)) in self.decode(code, &mut buf).enumerate() {
             let alternate = sound != canonical;
@@ -167,18 +164,19 @@ impl Sentences {
                 continue;
             }
             if i == 0 {
-                margin = self.margin;
+                lead = Some(self.margin);
             }
             lines.push((text, alternate));
             if n == 4 {
                 break;
             }
         }
-        let Some(&(first, _)) = lines.first() else {
-            return false;
+        let Some(&(first, alternate)) = lines.first() else {
+            return (false, None);
         };
         let primary = &r.choices[0].text;
         let agreed = first == primary;
+        let margin = lead.unwrap_or_default();
         let keep = keep_native(primary, first, lines.get(1).map(|p| p.0), n, margin);
         let limit = if neural { 10 } else { PAGE };
         // The native sentence stays in the first two slots. A duplicate only
@@ -203,7 +201,7 @@ impl Sentences {
             r.choices.insert(next.min(r.choices.len()), choice);
             next = (next + 1).max(2);
         }
-        agreed && n > 4
+        (agreed && n > 4, lead.filter(|_| !alternate))
     }
 }
 
@@ -314,4 +312,23 @@ fn long_sentences_preserve_full_choices_and_corrections() {
         );
         assert_eq!(choices.last().unwrap().text, "请");
     }
+}
+
+#[test]
+fn a_single_cpu_keeps_whole_sentence_choices() {
+    let mut decoder = Sentences::open(PAGE as u32, false).unwrap();
+    let mut choices = vec![Choice::new(
+        "请把明天下午的会议时间发给窝".into(),
+        Mode::Full,
+    )];
+    decoder.extend(
+        "qing ba ming tian xia wu de hui yi shi jian fa gei wo",
+        &mut choices,
+        None,
+    );
+    assert!(
+        choices
+            .iter()
+            .any(|c| c.text == "请把明天下午的会议时间发给我")
+    );
 }

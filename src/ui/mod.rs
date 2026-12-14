@@ -146,12 +146,7 @@ impl Context {
         if self.updating.get() {
             return false;
         }
-        let mut prefs = Settings::load();
-        let result = edit(&mut prefs).and_then(|()| {
-            prefs.voice_hold = prefs.voice_gesture == "hold";
-            prefs.save()
-        });
-        self.finish(result)
+        self.finish(Settings::update(edit).map(drop))
     }
     fn finish(&self, result: Result<(), String>) -> bool {
         self.refresh();

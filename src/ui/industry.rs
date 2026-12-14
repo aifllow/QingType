@@ -1,5 +1,5 @@
 use super::*;
-use crate::install::industry::{self, Item};
+use crate::install::industry::{self, Item, Listing};
 
 enum Action {
     Refresh,
@@ -26,16 +26,27 @@ pub(super) fn build(page: &gtk::Box, ui: &Ui) {
 }
 
 fn show(page: &gtk::Box, ui: &Ui) {
-    while let Some(child) = page.first_child() {
-        page.remove(&child);
+    if !page.is_sensitive() {
+        return;
     }
-    let entries = match industry::list() {
-        Ok(entries) => entries,
-        Err(err) => {
-            page.append(&label(&err, "dim-label"));
-            return;
+    page.set_sensitive(false);
+    let (page, ui) = (page.clone(), ui.clone());
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(industry::list)
+            .await
+            .unwrap_or_else(|_| Err("操作中断，请重试".into()));
+        while let Some(child) = page.first_child() {
+            page.remove(&child);
         }
-    };
+        page.set_sensitive(true);
+        match result {
+            Ok(entries) => render(&page, &ui, entries),
+            Err(err) => page.append(&label(&err, "dim-label")),
+        }
+    });
+}
+
+fn render(page: &gtk::Box, ui: &Ui, entries: Vec<Listing>) {
     let run = glib::clone!(
         #[weak]
         page,
@@ -79,7 +90,7 @@ fn show(page: &gtk::Box, ui: &Ui) {
     }
     let n = entries
         .iter()
-        .filter(|(_, p)| p.as_ref().is_some_and(|p| p.enabled))
+        .filter(|row| !row.broken && row.saved.as_ref().is_some_and(|p| p.enabled))
         .count();
     let list = group(page, &format!("已启用 {n} 个词库"));
     let refresh = icon_button("view-refresh-symbolic", "刷新目录");
@@ -89,7 +100,12 @@ fn show(page: &gtk::Box, ui: &Ui) {
         move |b| run(Action::Refresh, Some(b))
     ));
     list.set_header_suffix(Some(&refresh));
-    for (info, saved) in entries {
+    for Listing {
+        info,
+        saved,
+        broken,
+    } in entries
+    {
         let item = saved.as_ref().map_or(&info, |p| &p.info);
         let title = row(
             &item.name,
@@ -100,8 +116,14 @@ fn show(page: &gtk::Box, ui: &Ui) {
                 item.version
             ),
         );
-        if saved.as_ref().is_none_or(|p| p.info.version < info.version) {
-            let fetch = button(if saved.is_none() { "下载" } else { "更新" }, "flat");
+        let offer = match &saved {
+            None => Some(("下载", info)),
+            Some(p) if p.info.version < info.version => Some(("更新", info)),
+            Some(p) if broken => Some(("修复", p.info.clone())),
+            _ => None,
+        };
+        if let Some((label, info)) = offer {
+            let fetch = button(label, "flat");
             fetch.add_css_class("accent");
             fetch.connect_clicked(glib::clone!(
                 #[strong]
@@ -111,10 +133,14 @@ fn show(page: &gtk::Box, ui: &Ui) {
             title.add_suffix(&fetch);
         }
         if let Some(local) = saved {
+            if broken {
+                title.set_subtitle("文件缺失或损坏");
+            }
             let id = local.info.id;
             let switch = gtk::Switch::builder()
                 .valign(Align::Center)
                 .active(local.enabled)
+                .sensitive(!broken || local.enabled)
                 .tooltip_text("启用词库")
                 .build();
             switch.connect_active_notify(glib::clone!(
