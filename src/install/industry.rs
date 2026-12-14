@@ -374,5 +374,43 @@ pub fn lookup(code: &str) -> Vec<(String, u8)> {
     result
 }
 
+pub(crate) fn embedded(hint: &str, n: usize) -> Option<(usize, String)> {
+    let mut cache = CACHE.lock().unwrap();
+    cache.update();
+    find_term(&cache.words, hint, n)
+}
+
+fn find_term(packs: &Packs, hint: &str, n: usize) -> Option<(usize, String)> {
+    if packs.is_empty() {
+        return None;
+    }
+    let sounds: Vec<_> = hint.split_whitespace().collect();
+    if sounds.len() != n {
+        return None;
+    }
+    let mut code = String::with_capacity(hint.len());
+    for width in (3..n.min(9)).rev() {
+        let mut hit = None;
+        for (pos, part) in sounds.windows(width).enumerate() {
+            code.clear();
+            code.extend(part.iter().copied());
+            let mut terms = packs
+                .values()
+                .filter_map(|pack| pack.get(&code))
+                .map(|(word, _)| word)
+                .filter(|word| word.chars().count() == width);
+            let Some(word) = terms.next() else { continue };
+            if hit.is_some() || terms.any(|other| other != word) {
+                return None;
+            }
+            hit = Some((pos, word));
+        }
+        if let Some((pos, word)) = hit {
+            return Some((pos, word.to_owned()));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests;

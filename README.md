@@ -46,11 +46,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.11.0](https://github.com/aifllow/QingType/releases/download/v1.11.0/qingtype_1.11.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.11.0/qingtype_1.11.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.12.0](https://github.com/aifllow/QingType/releases/download/v1.12.0/qingtype_1.12.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.12.0/qingtype_1.12.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.11.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.11.0_amd64.deb
+   sha256sum -c qingtype_1.12.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.12.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
@@ -59,7 +59,7 @@
 
 点左上角的版本号，可以[更新轻言或单独刷新公共词库](docs/guide.md#版本与更新)。收录新词不必重装输入法。可以看看[一个新词怎样进入候选](docs/trends.md)。
 
-做开发常打「重采样」，写财报常打「市盈率」。打开「词库 → [行业词库](docs/industry.md)」，挑自己用得上的下载。个人短语和[选词习惯](docs/learning.md)留在本机。
+打开「词库 → [行业词库](docs/industry.md)」，从 12 个领域里挑自己常用的下载。装好「信息技术」，试着连打「这次灰盒测试结束了」。如果首选写成了「回合测试」，看看第五项，选整句就行，省得退回去单打「灰盒」。个人短语和[选词习惯](docs/learning.md)留在本机。
 
 ## 按住 F8，说完再松手
 
@@ -89,7 +89,7 @@
 
 轻言用 Rust 管理按键和候选。继续往后打，整句解码会沿用前面已经算好的音节。听写在独立进程里跑。更新词库时，可以继续用旧词库打字，等新的准备好再换。
 
-同一台电脑，每轮回放 4,745 键，开启语境选词。三轮按键 P95 的中位数为 **2.90 毫秒**，计到生成候选。输入引擎峰值 **116.0 MiB**，不含桌面绘制和独立听写进程。
+同一台电脑，每轮回放 4,745 键，开启语境选词，未装行业包。三轮按键 P95 的中位数为 **3.08 毫秒**，计到生成候选。输入引擎峰值 **116.2 MiB**，不含桌面绘制和独立听写进程。
 
 [架构与源码](docs/architecture.md)　·　[性能和准确率](docs/verification.md)　·　[自己构建 .deb](docs/build.md)
 

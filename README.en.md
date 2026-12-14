@@ -18,10 +18,10 @@ The Rust engine reuses decoded syllables while you type. While you keep talking,
 
 The package targets **Ubuntu 26.04 x86-64 with GNOME and IBus**. The interface is in Chinese. If you previously ran `./install`, run `./install --detach` from the 1.8 source tree before installing the system package. It keeps your settings and models.
 
-Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.11.0/qingtype_1.11.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.11.0/qingtype_1.11.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
+Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.12.0/qingtype_1.12.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.12.0/qingtype_1.12.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
 
 ```sh
-sha256sum -c qingtype_1.11.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.11.0_amd64.deb
+sha256sum -c qingtype_1.12.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.12.0_amd64.deb
 ```
 
 Open **轻言 · QingType**, click **启用轻言** and pick QingType in the top bar. Sign out and back in if it hasn't appeared. The keyboard needs no model downloads.
@@ -37,6 +37,8 @@ Click the version in the top left to update QingType, refresh the [public dictio
 | Space or 1–5 | Select a candidate |
 | Enter while composing | Insert the letters as typed |
 | Esc | Discard the pending text |
+
+Install the subject dictionaries you need under **词库 → 行业词库**. QingType can pick out a term in the middle of a sentence and offer the full sentence at the end of the first page. Your first choice stays in place.
 
 For dictation, open **组件**, select **离线听写** (about 419 MiB), review the terms and download. Switch to another input source and back to QingType. Focus a text field and hold F8 to speak, release to preview and press Space to insert. [Watch the voice indicator](https://aifllow.github.io/QingType/strip.mp4).
 

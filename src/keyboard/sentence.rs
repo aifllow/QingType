@@ -11,6 +11,32 @@ pub(super) fn quantities_match(primary: &str, first: &str, isolated: bool) -> bo
     })
 }
 
+fn single_digit(primary: &str, first: &str) -> bool {
+    if super::markers()
+        .find_iter(primary)
+        .any(|m| first.get(m.range()) != Some(m.as_str()))
+    {
+        return false;
+    }
+    let mut added = super::markers()
+        .find_iter(first)
+        .filter(|m| primary.get(m.range()) != Some(m.as_str()));
+    let Some(m) = added.next() else {
+        return false;
+    };
+    const DIGITS: &str = "〇零幺一二三四五六七八九十百千万亿两";
+    let left = first[..m.start()].chars().next_back();
+    let right = first[m.end()..].chars().next();
+    added.next().is_none()
+        && DIGITS.contains(m.as_str())
+        && ![left, right]
+            .into_iter()
+            .flatten()
+            .any(|c| DIGITS.contains(c))
+        && (left.is_some() && left == primary.get(..m.start()).and_then(|s| s.chars().next_back())
+            || right.is_some() && right == primary.get(m.end()..).and_then(|s| s.chars().next()))
+}
+
 fn keep_native(primary: &str, first: &str, second: Option<&str>, n: usize, margin: f32) -> bool {
     static PHRASES: LazyLock<Vec<&str>> =
         LazyLock::new(|| super::pinyin::phrases().map(|(word, _, _)| word).collect());
@@ -26,7 +52,9 @@ fn keep_native(primary: &str, first: &str, second: Option<&str>, n: usize, margi
         let mut remaining = after.iter();
         if margin <= 0.
             || !before.iter().all(|w| remaining.any(|s| s == w))
-            || n >= 8 && (margin < 0.5 || second.is_none_or(|w| protected(w) != after))
+            || n >= 8
+                && (margin < 0.5 || second.is_none_or(|w| protected(w) != after))
+                && !(margin >= 0.8 && single_digit(primary, first))
         {
             return true;
         }
@@ -101,6 +129,28 @@ impl Sentences {
             next = (next + 1).max(2);
         }
         agreed && n > 4
+    }
+}
+
+#[test]
+fn only_restore_an_isolated_digit_with_local_support() {
+    assert!(!single_digit("甲乙丙", "丁一戊"));
+    let native = "距离目的地还有是公里";
+    let other = "距离目的地还有十公里";
+    assert!(!keep_native(native, other, Some(native), 10, 1.));
+    assert!(keep_native(native, other, Some(native), 10, 0.6));
+    for (native, other) in [
+        ("本次行程还有是一公里", "本次行程还有十一公里"),
+        ("请把钱存进银行卡", "请八千存进银行卡"),
+        ("明天上午先补发文件", "明天上午先不发文件"),
+    ] {
+        assert!(keep_native(
+            native,
+            other,
+            Some(native),
+            native.chars().count(),
+            2.
+        ));
     }
 }
 

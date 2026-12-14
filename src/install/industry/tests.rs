@@ -107,3 +107,24 @@ fn rejects_bad_catalogs() {
     let (bad, bytes) = pack("test", 1, "x", 10);
     assert!(bad.decode(&bytes).is_err());
 }
+
+#[test]
+fn prefer_the_longest_unambiguous_term() {
+    fn pack(code: &str, word: &str) -> Table {
+        let mut table = Table::default();
+        table.push(code, word, 50);
+        table.index();
+        table
+    }
+    let hint = "yuan zi li you hong ping guo shu ma";
+    let mut packs = Packs::new();
+    assert_eq!(find_term(&packs, hint, 9), None);
+    packs.insert("a".into(), pack("pingguoshu", "苹果树"));
+    assert_eq!(find_term(&packs, hint, 9), Some((5, "苹果树".into())));
+    assert_eq!(find_term(&packs, hint, 8), None);
+    assert_eq!(find_term(&packs, "ping guo shu he ping guo shu", 7), None);
+    packs.insert("b".into(), pack("pingguoshu", "苹果书"));
+    assert_eq!(find_term(&packs, hint, 9), None);
+    packs.insert("c".into(), pack("hongpingguoshu", "红苹果树"));
+    assert_eq!(find_term(&packs, hint, 9), Some((4, "红苹果树".into())));
+}

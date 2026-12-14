@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
-const MAX: usize = 112;
+const MAX: usize = 112 + 80;
 const FEATURES: usize = 110;
 const WIDTH: usize = 32;
 const HEAD: usize = WIDTH / 2;
@@ -176,15 +176,52 @@ fn path(arcs: &[Arc], scores: &[f32], cost: f32) -> Vec<usize> {
     result
 }
 
+fn anchor(w: &str) -> bool {
+    matches!(w.chars().next(), Some('一'..='鿿' | '0'..='9')) && w.chars().count() == 1
+}
+
 fn valid(arcs: &[Arc]) -> bool {
+    let mut previous = None;
+    let mut count = 0;
     arcs.len() <= MAX
         && arcs.is_sorted_by_key(|a| a.2)
-        && arcs.iter().all(|a| {
-            a.1 <= a.2
-                && !a.0.is_empty()
-                && a.0.bytes().all(|b| b.is_ascii_lowercase())
-                && a.3.len() == FEATURES
+        && arcs.iter().all(|Arc(w, l, r, x)| {
+            if l > r || x.len() != FEATURES || !x.iter().all(|v| v.is_finite()) {
+                return false;
+            }
+            if anchor(w) {
+                count += 1;
+                l == r && x[0] == -1. && previous.replace(l) != Some(l)
+            } else {
+                !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()) && x[0] >= 0.
+            }
         })
+        && count <= 80
+        && arcs.len() - count <= 112
+}
+
+fn protected_path(arcs: &[Arc], scores: &[f32], cost: f32) -> Vec<usize> {
+    let fixed: Vec<_> = arcs.iter().filter(|a| anchor(&a.0)).map(|a| a.1).collect();
+    let weights: Vec<_> = arcs
+        .iter()
+        .zip(scores)
+        .map(|(a, &p)| {
+            if anchor(&a.0) {
+                1. + cost
+            } else {
+                let start = fixed.partition_point(|&t| t < a.1.saturating_sub(1));
+                if fixed
+                    .get(start)
+                    .is_some_and(|&t| t <= a.2.saturating_add(1))
+                {
+                    0.
+                } else {
+                    p
+                }
+            }
+        })
+        .collect();
+    path(arcs, &weights, cost)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -194,13 +231,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("用法  voice_path model.json cost < arcs.jsonl")?;
     let cost: f32 = args.next().ok_or("缺少选词门槛")?.parse()?;
     let model: Model = serde_json::from_slice(&std::fs::read(name)?)?;
+    let joint = match args.next().as_deref() {
+        None => false,
+        Some("--joint") => true,
+        _ => return Err("仅支持 --joint".into()),
+    };
     if !model.valid() || !(0.0..=1.0).contains(&cost) || args.next().is_some() {
         return Err("模型或门槛有误".into());
     }
     let mut output = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
-        let arcs: Vec<Arc> = serde_json::from_str(&line?)?;
-        if !valid(&arcs) {
+        let line = line?;
+        let (id, arcs): (String, Vec<Arc>) = if joint {
+            serde_json::from_str(&line)?
+        } else {
+            (String::new(), serde_json::from_str(&line)?)
+        };
+        if !valid(&arcs) || joint && id.trim().is_empty() {
             return Err("候选的区间、顺序或特征有误".into());
         }
         let start = Instant::now();
@@ -208,10 +255,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !scores.iter().all(|x| x.is_finite()) {
             return Err("无效分数".into());
         }
-        let picks = path(&arcs, &scores, cost);
-        let micros = start.elapsed().as_micros();
-        serde_json::to_writer(&mut output, &(picks, scores, micros))?;
+        if joint {
+            let picks = protected_path(&arcs, &scores, cost);
+            let trace: Vec<_> = picks
+                .iter()
+                .map(|&i| {
+                    let Arc(w, l, r, _) = &arcs[i];
+                    (w, l, r, scores[i])
+                })
+                .collect();
+            serde_json::to_writer(
+                &mut output,
+                &(id, trace, start.elapsed().as_micros(), scores),
+            )?;
+        } else {
+            let picks = path(&arcs, &scores, cost);
+            serde_json::to_writer(&mut output, &(picks, scores, start.elapsed().as_micros()))?;
+        }
         writeln!(output)?;
+        if joint {
+            output.flush()?;
+        }
     }
     Ok(output.flush()?)
 }
@@ -238,6 +302,30 @@ mod tests {
         assert_eq!(a[0].relation(&a[2]), 18);
         assert_eq!(a[2].relation(&a[0]), 14);
     }
+    #[test]
+    fn joint_paths_can_switch_languages_without_displacing_han_or_digits() {
+        let mut a = [
+            arc("发", 0, 0),
+            arc("file", 2, 4),
+            arc("five", 3, 5),
+            arc("7", 6, 6),
+            arc("pm", 8, 9),
+        ];
+        for i in [0, 3] {
+            a[i].3[0] = -1.;
+        }
+        assert!(valid(&a));
+        let scores = [0.01, 0.65, 0.99, 0.02, 0.9];
+        assert_eq!(path(&a, &scores, 0.2), [2, 4]);
+        assert_eq!(protected_path(&a, &scores, 0.2), [0, 1, 3, 4]);
+        assert_eq!(protected_path(&a, &scores, 1.), [0, 3]);
+        a[0].3[0] = 0.;
+        assert!(!valid(&a));
+        a[0].3[0] = -1.;
+        a[3].0 = "七点".into();
+        assert!(!valid(&a));
+    }
+
     #[test]
     fn reject_invalid_ranges_and_model_input() {
         assert!(valid(&[]));

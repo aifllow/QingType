@@ -1,4 +1,5 @@
 use super::{RATE, decode::decode};
+use crate::text::terms;
 use sherpa_onnx::OfflineRecognizer;
 use std::{
     ops::Range,
@@ -39,6 +40,7 @@ pub(super) fn speculate<'s, T: Send + 's>(
 #[derive(Default)]
 pub(super) struct Clip<'s> {
     onset: Option<usize>,
+    eligible: bool,
     job: Option<(usize, thread::ScopedJoinHandle<'s, Option<String>>)>,
 }
 
@@ -52,6 +54,12 @@ impl<'s> Clip<'s> {
             (word.bytes().any(|b| b.is_ascii_alphabetic()) && (0.0..=21.).contains(&time))
                 .then(|| ((time - 0.28) * RATE as f32).round() as usize)
         });
+        // Keep the final crop independent of whether speculation was worthwhile.
+        self.eligible = self.job.is_none()
+            && self.onset.is_some()
+            && terms::english().find(&tokens.concat()).is_some_and(|m| {
+                !m.as_str().eq_ignore_ascii_case("sil") && terms::known(m.as_str()).is_none()
+            });
     }
 
     pub fn start(
@@ -60,7 +68,7 @@ impl<'s> Clip<'s> {
         asr: &Arc<OfflineRecognizer>,
         audio: &[f32],
     ) {
-        if self.job.is_some() {
+        if !self.eligible || self.job.is_some() {
             return;
         }
         let Some(center) = self.onset else { return };
@@ -123,6 +131,18 @@ mod tests {
     }
 
     #[test]
+    fn markers_and_known_names_do_not_consume_a_speculation_slot() {
+        let mut clip = Clip::default();
+        for (left, right) in [(" S", "IL"), (" Git", "Hub")] {
+            clip.align(&[left.into(), right.into()], &[3.28, 3.36]);
+            assert!(!clip.eligible);
+            assert_eq!(clip.window(3 * RATE + 80, 7 * RATE), RATE..5 * RATE);
+        }
+        clip.align(&[" frame".into()], &[3.28]);
+        assert!(clip.eligible);
+    }
+
+    #[test]
     fn prefetch_and_replay_select_the_same_samples() {
         thread::scope(|scope| {
             let mut clip = Clip::default();
@@ -139,6 +159,7 @@ mod tests {
         thread::scope(|scope| {
             let clip = Clip {
                 onset: Some(3 * RATE),
+                eligible: true,
                 job: Some((3 * RATE, scope.spawn(|| Some("stale".into())))),
             };
             assert_eq!(

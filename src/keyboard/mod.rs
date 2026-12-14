@@ -776,6 +776,7 @@ impl Composer {
             let word = if raw == lower { name } else { &raw };
             items.insert(pos.min(items.len()), Choice::new(word.into(), active));
         }
+        let allow_industry = exact && preserve == 0 && extra.is_empty();
         let mut pos = preserve + usize::from(adapted);
         for (word, weight, trend) in extra {
             let len = word.chars().count();
@@ -798,11 +799,11 @@ impl Composer {
             }
         }
         if !adapted && !self.custom(&lower) {
-            self.suggest(displaced);
+            self.suggest(displaced, allow_industry);
         }
     }
 
-    fn suggest(&mut self, displaced: Option<Choice>) {
+    fn suggest(&mut self, displaced: Option<Choice>, allow_industry: bool) {
         if !self.prose
             || self.transient
             || self.literal_context
@@ -847,6 +848,7 @@ impl Composer {
         let (revised, original) = match (changed, displaced) {
             (Some(value), _) if !value.is_empty() && value != first.text => (value, first.clone()),
             (_, Some(old)) => (first.text.clone(), old),
+            _ if allow_industry => return self.industry_sentence(),
             _ => return,
         };
         let mut suggestion = Choice::new(revised, first.mode);
@@ -854,6 +856,53 @@ impl Composer {
         self.choices
             .retain(|c| c.text != suggestion.text && c.text != original.text);
         self.choices.splice(..0, [suggestion, original]);
+    }
+
+    fn industry_sentence(&mut self) {
+        let first = &self.choices[0];
+        let n = first.text.chars().count();
+        if !(5..=12).contains(&n)
+            || self.replacing
+            || self.original_view
+            || first.alternate_split
+            || self
+                .choices
+                .iter()
+                .take(PAGE)
+                .any(|c| c.shared || !c.contextual.is_empty())
+            || self
+                .choices
+                .get(PAGE - 1)
+                .is_some_and(|c| !c.corrected.is_empty())
+        {
+            return;
+        }
+        let Some((start, term)) = crate::install::industry::embedded(&self.learn_hint, n) else {
+            return;
+        };
+        if !first
+            .text
+            .chars()
+            .skip(start)
+            .zip(term.chars())
+            .any(|(a, b)| a == b)
+            || self
+                .choices
+                .iter()
+                .take(PAGE)
+                .any(|c| c.text.contains(&term))
+        {
+            return;
+        }
+        let mut text = first.text.clone();
+        let start = start * '字'.len_utf8();
+        text.replace_range(start..start + term.len(), &term);
+        if preserves_markers(&first.text, &text) && !self.choices.iter().any(|c| c.text == text) {
+            self.choices.insert(
+                (PAGE - 1).min(self.choices.len()),
+                Choice::new(text, self.active),
+            );
+        }
     }
 }
 

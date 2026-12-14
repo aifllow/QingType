@@ -1,6 +1,6 @@
 //! Measure exact output from one Space on a two-column code<TAB>target file.
 //! Each row starts with empty context. No personal data or installed packs are loaded.
-//! Only explicitly supplied spelling/context assets are used. See `ready --help`.
+//! Extra assets are loaded only when requested. See `ready --help`.
 #[allow(dead_code)]
 mod quality;
 
@@ -19,9 +19,9 @@ use std::{
 };
 
 const USAGE: &str = "ready --check
-ready [--full] [--context 语境模型目录] [--spelling 拼写索引.json] [--details] 样本.tsv
+ready [--full] [--context 语境模型目录] [--spelling 拼写索引.json] [--packs 行业词库目录] [--details] 样本.tsv
 样本每行「拼音按键<Tab>目标文本」。默认小鹤优先，--full 全拼优先，均自动识别另一种拼法。
-默认不加载语境模型，不读取个人资料。--details 将逐句结果写到标准错误。";
+仅加载指定的语境模型和行业包，不读取个人资料。--details 将逐句结果写到标准错误。";
 
 fn main() -> Result {
     let mut args = env::args_os().skip(1).peekable();
@@ -91,6 +91,12 @@ fn main() -> Result {
                 fs::create_dir(config::runtime())?;
                 symlink(dir, config::runtime().join("context"))?;
                 prefs.semantic = true;
+            }
+            Some("--packs") => {
+                let dir = PathBuf::from(args.next().ok_or(USAGE)?);
+                for pack in quality::catalog(&dir)? {
+                    qingyan::install::industry::install(&dir, &pack.id)?;
+                }
             }
             Some("--spelling") => {
                 let src = PathBuf::from(args.next().ok_or(USAGE)?);

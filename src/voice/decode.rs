@@ -170,6 +170,11 @@ enum Preview<'s> {
 }
 
 impl Preview<'_> {
+    fn room_for_clip(&self, now: usize) -> bool {
+        matches!(self, Self::Live)
+            || matches!(self, Self::Due(next) if next.saturating_sub(now) >= RATE / 2)
+    }
+
     fn poll(&mut self, now: usize) -> Option<String> {
         let Self::Checking(at, job) = self else {
             return None;
@@ -208,7 +213,9 @@ impl<'s> Phrase<'s> {
     fn queue(&mut self, text: String) {
         if self.pending.is_empty() || !text.starts_with(&self.pending) {
             self.due = self.audio.len()
-                + if text.starts_with(&self.visible) {
+                + if self.visible.is_empty() {
+                    0
+                } else if text.starts_with(&self.visible) {
                     2 * FRAME
                 } else {
                     5 * FRAME
@@ -547,7 +554,7 @@ fn run<'s>(
             phrase.update(scope, online, preview, false, output.pending.is_none())?;
             if parallel
                 && smart
-                && matches!(phrase.preview, Preview::Live)
+                && phrase.preview.room_for_clip(phrase.audio.len())
                 && let Some(asr) = preview
             {
                 phrase.clip.start(scope, asr, &phrase.audio);
@@ -619,6 +626,30 @@ fn run<'s>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_first_preview_does_not_wait_for_a_replacement() {
+        let mut p = Phrase {
+            audio: vec![0.; RATE],
+            ..Default::default()
+        };
+        p.queue("试".into());
+        assert_eq!(p.due, RATE);
+        p.visible = std::mem::take(&mut p.pending);
+        p.queue("试试".into());
+        assert_eq!(p.due, RATE + 2 * FRAME);
+        p.queue("测试".into());
+        assert_eq!(p.due, RATE + 5 * FRAME);
+    }
+
+    #[test]
+    fn an_upcoming_preview_has_priority_over_a_clip() {
+        let p = Preview::Due(2 * RATE);
+        assert!(p.room_for_clip(RATE));
+        assert!(!p.room_for_clip(2 * RATE - FRAME));
+        assert!(!p.room_for_clip(2 * RATE));
+        assert!(!Preview::Limited.room_for_clip(0));
+    }
+
     #[test]
     fn empty_preview_preserves_the_next_offline_check() {
         thread::scope(|scope| {

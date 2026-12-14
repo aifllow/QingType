@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
+#[path = "acoustic/joint.rs"]
+mod joint;
+
 const TEMPERATURE: f64 = 1.05;
 const BEAM: usize = 48;
 
@@ -150,6 +153,12 @@ fn input(line: &str, size: usize) -> Result<(String, Vec<Frame>), String> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [path, flag, english, drafts, train] = args.as_slice()
+        && flag == "--joint"
+    {
+        let labels = vocabulary(&std::fs::read_to_string(path)?)?;
+        return joint::build(&labels, english.as_ref(), drafts.as_ref(), train.as_ref());
+    }
     let [path] = args.as_slice() else {
         return Err("用法  acoustic tokens.txt < frames.ctc > words.lat".into());
     };
@@ -167,6 +176,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         writeln!(output)?;
     }
     output.flush()?;
+    timing(time);
+    Ok(())
+}
+
+fn timing(mut time: Vec<u128>) {
     time.sort_unstable();
     if !time.is_empty() {
         eprintln!(
@@ -177,7 +191,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             time[time.len() * 99 / 100]
         );
     }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -321,13 +321,7 @@ fn rank(c: &mut Composer, keys: &str, target: &str) -> Option<usize> {
 
 fn packs(dir: &Path) -> Result {
     use qingyan::{install::industry, text::lexicon::Supplement};
-    #[derive(serde::Deserialize)]
-    struct Item {
-        id: String,
-        version: u32,
-    }
-    let list: Vec<Item> = serde_json::from_slice(&fs::read(dir.join("catalog.json"))?)?;
-    assert!(!list.is_empty());
+    let list = quality::catalog(dir)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lexicon/v2");
     let (version, bytes) = qingyan::install::lexicon::local(&root)?;
     let (trends, public): (Supplement, Supplement) = text::lexicon::parse(&bytes, version)?

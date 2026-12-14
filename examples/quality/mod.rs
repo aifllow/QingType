@@ -13,6 +13,20 @@ pub fn context_model(c: &qingyan::keyboard::Composer) -> Result<&'static str> {
     Ok(name.unwrap_or("关闭"))
 }
 
+#[derive(serde::Deserialize)]
+pub struct Pack {
+    pub id: String,
+    pub version: u32,
+}
+
+pub fn catalog(dir: &Path) -> Result<Vec<Pack>> {
+    let items: Vec<Pack> = serde_json::from_slice(&fs::read(dir.join("catalog.json"))?)?;
+    if items.is_empty() {
+        return Err("行业词库目录为空".into());
+    }
+    Ok(items)
+}
+
 pub fn load_lexicon() -> Result {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("lexicon/v2");
     let (version, bytes) = install::lexicon::local(&root)?;
