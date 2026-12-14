@@ -312,8 +312,17 @@ impl Spelling {
         candidates.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let mut decode = |decoder: &mut Decoder, keys: String, mode, promote| {
             let ranker = context.filter(|_| promote);
-            let mut r = decoder.lookup(&keys, mode, if ranker.is_some() { 6 } else { 1 }, true)?;
-            let count = r.hint.split_whitespace().count();
+            let (n, hint) = decoder.parse(&keys, mode)?;
+            let count = hint.split_whitespace().count();
+            if (5..=12).contains(&count)
+                && n == keys.len()
+                && !hint.split_whitespace().any(pinyin::initial)
+                && let Some(s) = &mut sentences
+            {
+                s.prepare(&keys, mode, &hint);
+            }
+            let limit = if ranker.is_some() { 6 } else { 1 };
+            let mut r = decoder.reading(&keys, mode, limit, true, (n, hint), true)?;
             if !han(&r.choices[0].text) || r.choices[0].text.chars().count() != count {
                 return None;
             }

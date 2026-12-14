@@ -90,7 +90,6 @@ pub struct Settings {
     pub phrases: BTreeMap<String, String>,
     pub glossary: BTreeMap<String, Entry>,
     pub semantic: bool,
-    pub long_review: bool,
     pub correct: bool,
     pub asr: String,
     pub shift: bool,
@@ -121,7 +120,6 @@ impl Default for Settings {
             phrases: BTreeMap::new(),
             glossary: BTreeMap::new(),
             semantic: true,
-            long_review: false,
             correct: true,
             asr: "sense".into(),
             shift: true,
@@ -200,14 +198,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extended_review_is_opt_in() {
+    fn legacy_review_flag_does_not_override_context_preference() {
         let file = NamedTempFile::new().unwrap();
-        for (data, active) in [
-            (r#"{"semantic":true}"#, false),
-            (r#"{"long_review":true}"#, true),
-        ] {
-            std::fs::write(file.path(), data).unwrap();
-            assert_eq!(Settings::parse(file.path()).unwrap().long_review, active);
+        for semantic in [false, true] {
+            for previous in [false, true] {
+                let old = serde_json::json!({"semantic":semantic,"long_review":previous});
+                write(file.path(), &old).unwrap();
+                let p = Settings::parse(file.path()).unwrap();
+                assert_eq!(p.semantic, semantic);
+                assert!(
+                    serde_json::to_value(p)
+                        .unwrap()
+                        .get("long_review")
+                        .is_none()
+                );
+            }
         }
     }
 

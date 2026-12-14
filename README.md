@@ -46,11 +46,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.14.0](https://github.com/aifllow/QingType/releases/download/v1.14.0/qingtype_1.14.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.14.0/qingtype_1.14.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.14.1](https://github.com/aifllow/QingType/releases/download/v1.14.1/qingtype_1.14.1_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.14.1/qingtype_1.14.1_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.14.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.14.0_amd64.deb
+   sha256sum -c qingtype_1.14.1_amd64.deb.sha256 && sudo apt install ./qingtype_1.14.1_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
@@ -89,11 +89,13 @@
 
 <img src="docs/media/speed.webp" width="780" alt="Rust 输入引擎单机测试，按键到生成候选 P95 为 3.66 毫秒">
 
-轻言用 Rust 管理按键和候选。在多核电脑上，查词和组句可以同时进行。装好[语境选词](docs/guide.md#安装可选组件)，在「偏好 → 键盘」开启「长句复核」。连打十几个字，两种写法只差一两个字时，轻言会再读一遍整句。比如「麻烦先帮我确认一下送货地址」，能直接选对「先」。听写在独立进程里跑。更新词库时，可以继续用旧词库打字，等新的准备好再换。
+打「麻烦先帮我确认一下送货地址」，最扫兴的是按完空格才看到「麻烦县」。装好[语境选词](docs/guide.md#安装可选组件)，轻言会顺着整句话再选一次。全拼、小鹤双拼都能直接选到「先」。
 
-开启复核后，[2,000 条长句逐键回放](docs/verification.md)里，一次空格就能上屏的从 783 条增加到 **870 条**。普通整句组维持在 75/150。
+多核电脑上，轻言用 Rust 同时查词和组句，连拼写建议也一起算。听写在独立进程里运行，更新词库时也能照常打字。
 
-同机多核，每轮回放 4,745 键，开启语境选词，长句复核保持默认关闭，未装行业包。六轮按键 P95 的中位数为 **2.908 毫秒**，计到生成候选。输入引擎峰值 **114.7 MiB**，不含桌面绘制和独立听写进程。
+[2,000 条长句逐键回放](docs/verification.md)中，有 **870 条**一次空格就能上屏。普通整句组维持在 75/150。
+
+同机多核，每轮回放 4,745 键，开启语境选词和拼写建议，未装行业包。六轮按键 P95 的中位数为 **2.760 毫秒**，计到生成候选。输入引擎峰值 **116.7 MiB**，不含桌面绘制和独立听写进程。
 
 [架构与源码](docs/architecture.md)　·　[性能和准确率](docs/verification.md)　·　[自己构建 .deb](docs/build.md)
 

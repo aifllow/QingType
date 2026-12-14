@@ -648,8 +648,7 @@ impl Composer {
         let mut displaced = None;
         let mut adapted = false;
         let prefix = self.semantic_prefix();
-        let mut review = self.prefs.long_review
-            && self.prefs.semantic
+        let mut review = self.prefs.semantic
             && prefix.is_empty()
             && self.prose
             && !self.transient

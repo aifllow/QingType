@@ -19,7 +19,7 @@ use std::{
 };
 
 const USAGE: &str = "ready --check
-ready [--full] [--context 语境模型目录 [--long-review]] [--spelling 拼写索引.json] [--packs 行业词库目录] [--details] 样本.tsv
+ready [--full] [--context 语境模型目录] [--spelling 拼写索引.json] [--packs 行业词库目录] [--details] 样本.tsv
 样本每行「拼音按键<Tab>目标文本」。默认小鹤优先，--full 全拼优先，均自动识别另一种拼法。
 仅加载指定的语境模型和行业包，不读取个人资料。--details 将逐句结果写到标准错误。";
 
@@ -59,6 +59,7 @@ fn main() -> Result {
     };
     let mut file = None;
     let mut details = false;
+    let mut require_uer = false;
     let data = config::data();
     // Refuse to run in an existing profile even if --worker is supplied manually.
     fs::create_dir(&data)?;
@@ -75,7 +76,7 @@ fn main() -> Result {
         ] {
             println!("{group}");
             let path = root.join(format!("{group}.tsv"));
-            let (n, hits, top, direct) = evaluate(&path, prefs.clone(), false)?;
+            let (n, hits, top, direct) = evaluate(&path, prefs.clone(), false, false)?;
             if n != count || hits < first || top < five || direct < first {
                 return Err(format!("{group} 样本数或候选命中未通过检查").into());
             }
@@ -86,7 +87,7 @@ fn main() -> Result {
         match arg.to_str() {
             Some("--full") => prefs.mode = "full".into(),
             Some("--details") => details = true,
-            Some("--long-review") => prefs.long_review = true,
+            Some("--long-review") => require_uer = true,
             Some("--context") if !prefs.semantic => {
                 let dir = PathBuf::from(args.next().ok_or(USAGE)?).canonicalize()?;
                 fs::create_dir(config::runtime())?;
@@ -113,10 +114,10 @@ fn main() -> Result {
             _ => return Err(USAGE.into()),
         }
     }
-    if prefs.long_review && !prefs.semantic {
+    if require_uer && !prefs.semantic {
         return Err("长句复核需要 --context".into());
     }
-    evaluate(&file.ok_or(USAGE)?, prefs, details).map(|_| ())
+    evaluate(&file.ok_or(USAGE)?, prefs, details, require_uer).map(|_| ())
 }
 
 fn rows(text: &str) -> Result<Vec<(&str, &str)>> {
@@ -225,14 +226,20 @@ fn edits(output: &str, target: &str) -> usize {
     *costs.last().unwrap()
 }
 
-fn evaluate(path: &Path, prefs: Settings, details: bool) -> Result<(usize, usize, usize, usize)> {
+fn evaluate(
+    path: &Path,
+    prefs: Settings,
+    details: bool,
+    require_uer: bool,
+) -> Result<(usize, usize, usize, usize)> {
     let input = fs::read_to_string(path)?;
     let cases = rows(&input)?;
     let n = cases.len();
     quality::load_lexicon()?;
     let start = Instant::now();
     let mut c = Composer::new(prefs)?;
-    if c.prefs.long_review && c.semantic_model() != Some("UER") {
+    let review = c.semantic_model() == Some("UER");
+    if require_uer && !review {
         return Err("长句复核需要 UER 语境模型".into());
     }
     if c.prefs.semantic && !c.semantic_ready() {
@@ -243,7 +250,7 @@ fn evaluate(path: &Path, prefs: Settings, details: bool) -> Result<(usize, usize
         env!("CARGO_PKG_VERSION"),
         c.prefs.mode,
         quality::context_model(&c)?,
-        if c.prefs.long_review { "开" } else { "关" },
+        if review { "自动" } else { "关" },
         start.elapsed().as_secs_f64() * 1e3
     );
     c.edit("n");
