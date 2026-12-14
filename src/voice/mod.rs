@@ -67,7 +67,7 @@ pub fn available(name: &str) -> bool {
     }
 }
 
-fn slot(mib: usize) -> Option<File> {
+fn reservation(mib: usize) -> Option<File> {
     let mem = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let available = mem.lines().find_map(|s| {
         s.strip_prefix("MemAvailable:")?
@@ -89,7 +89,11 @@ fn slot(mib: usize) -> Option<File> {
             return None;
         }
     }
-    let lock = File::open(runtime()).ok()?;
+    File::open(runtime()).ok()
+}
+
+fn slot(mib: usize) -> Option<File> {
+    let lock = reservation(mib)?;
     if lock.try_lock().is_err() {
         thread::sleep(Duration::from_millis(75));
         lock.try_lock().ok()?;
@@ -248,7 +252,8 @@ pub fn edit(text: &str, settings: &Settings, before: &str) -> Recording {
     let prefs = settings.clone();
     Recording::run(move |control, tx| {
         let basic = text::smart(&repair(&raw), &prefs, &previous, "");
-        let (text, notice) = draft::refine(&basic, &previous, &prefs.voice_model, &control, false);
+        let (text, notice) =
+            draft::refine(&basic, &previous, &prefs.voice_model, &control, false, None);
         if !control.cancelled() {
             let _ = tx.send(Event::Finished {
                 raw,
@@ -298,6 +303,8 @@ fn listen(
             pcm: test.then(Vec::new),
             parts: vec![],
             draft: None,
+            warm: None,
+            attempted: false,
             stable: String::new(),
             provisional: false,
             committed: false,
@@ -328,6 +335,8 @@ struct Session {
     pcm: Option<Vec<u8>>,
     parts: Vec<Segment>,
     draft: Option<draft::Background>,
+    warm: Option<draft::Warm>,
+    attempted: bool,
     stable: String,
     provisional: bool,
 }
@@ -388,6 +397,7 @@ impl Session {
     }
     fn shed_load(&mut self) {
         self.constrained = true;
+        self.warm = None;
         self.draft = None;
     }
     fn space(&self, s: String) -> String {
@@ -429,10 +439,22 @@ impl Session {
         });
     }
 
+    fn prefetch(&self) -> bool {
+        self.prefs.live_edit
+            && self.prefs.style == "smart"
+            && self.prefs.asr == "sense"
+            && !self.prefs.voice_direct
+            && !self.constrained
+            && !self.stopped()
+    }
+
     fn handle(&mut self, msg: Message) {
         match msg {
             Message::Level { volume, idle, .. } => {
                 self.send(Event::Level(volume, idle));
+                if self.warm.as_mut().is_some_and(draft::Warm::finished) {
+                    self.warm = None;
+                }
                 if !self.provisional
                     && let Some(job) = &mut self.draft
                     && let Some(early) = job.preview(&self.stable)
@@ -442,7 +464,17 @@ impl Session {
             }
             Message::Partial(s) => {
                 self.provisional = !s.is_empty();
-                self.send(Event::Partial(join(self.stable.clone(), &self.space(s))))
+                let text = join(self.stable.clone(), &self.space(s));
+                let warm = !self.attempted
+                    && self.prefetch()
+                    && self.prefs.voice_model != "fast"
+                    && self.draft.is_none()
+                    && (32..=340).contains(&text.chars().count());
+                self.send(Event::Partial(text));
+                if warm {
+                    self.attempted = true;
+                    self.warm = draft::Warm::start();
+                }
             }
             Message::Segment { part, .. } if self.prefs.voice_direct => {
                 let text = if self.prefs.style == "raw" {
@@ -478,17 +510,12 @@ impl Session {
                     &self.stable
                 };
                 self.send(Event::Partial(shown.to_owned()));
-                if self.prefs.live_edit
-                    && self.prefs.style == "smart"
-                    && self.prefs.asr == "sense"
-                    && !self.constrained
-                    && !self.stopped()
-                    && !forced
-                {
+                if self.prefetch() && !forced {
                     self.draft = draft::Background::start(
                         &self.stable,
                         &self.before,
                         &self.prefs.voice_model,
+                        self.warm.take(),
                     );
                 }
             }
@@ -544,9 +571,14 @@ impl Session {
                     .filter(|job| job.matches(&text))
                     .map(|job| job.finish(&self.control));
                 match prepared {
-                    None | Some((_, draft::BUSY)) => {
-                        draft::refine(&text, &self.before, &preference, &self.control, true)
-                    }
+                    None | Some((_, draft::BUSY)) => draft::refine(
+                        &text,
+                        &self.before,
+                        &preference,
+                        &self.control,
+                        true,
+                        self.warm.take(),
+                    ),
                     Some(result) => result,
                 }
             };

@@ -64,11 +64,6 @@ impl Track {
     }
 }
 
-fn protected(word: &str, reserved: &[&str]) -> bool {
-    terms::custom(word, reserved)
-        || rx!(r"^(?:no|not|never|cannot|without|none|today|tomorrow|yesterday|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion)$").is_match(word)
-}
-
 fn han(s: &Stamp) -> bool {
     rx!(r"^\p{Han}$").is_match(&s.0)
 }
@@ -191,8 +186,8 @@ pub(super) fn restore(text: &mut String, tracks: &[Track], reserved: &[&str]) {
             continue;
         }
         if let Some(new) = expand(base, i, alt, live)
-            && !protected(&word.0, reserved)
-            && !protected(new, reserved)
+            && !terms::protected_english(&word.0, reserved)
+            && !terms::protected_english(new, reserved)
             && !terms::literal(text, *m)
             && terms::english()
                 .find_at(text, m.start())

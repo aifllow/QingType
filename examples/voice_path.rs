@@ -224,6 +224,49 @@ fn protected_path(arcs: &[Arc], scores: &[f32], cost: f32) -> Vec<usize> {
     path(arcs, &weights, cost)
 }
 
+fn resolve_boundary(arcs: &[Arc], scores: &[f32], cost: f32, picks: &mut [usize]) {
+    const GUARDED: &str = "0123456789不未无勿没别禁止否一七万三两九二五亖京亿什仟仨伍佰俩倆億兆兩八六十千卄卅卌叁参參叄四壱壹幺廾廿弌弍弎弐拐拾捌柒洞漆玖百皕秭肆萬貮貳贰鈎钩阡陆陌陸零";
+    let mut swap = None;
+    for (i, Arc(word, l, r, x)) in arcs.iter().enumerate() {
+        // Require the English greedy path, dictionary and majority frame mass to agree.
+        if scores[i] <= cost
+            || scores[i] < 0.8
+            || x[0] <= 0.
+            || x[2] != 1.
+            || x[41] != 1.
+            || x[53] <= 0.5
+            || word.len() < 2
+            || qingyan::text::protected_english(word, &[])
+        {
+            continue;
+        }
+        let mut nearby = picks.iter().copied().enumerate().filter(|&(_, j)| {
+            let Arc(w, a, b, _) = &arcs[j];
+            let margin = u32::from(anchor(w));
+            *a <= r.saturating_add(margin) && *b >= l.saturating_sub(margin)
+        });
+        let Some((pos, j)) = nearby.next() else {
+            continue;
+        };
+        let Arc(w, t, _, _) = &arcs[j];
+        if nearby.next().is_some()
+            || !anchor(w)
+            || t < l
+            || t > r
+            || GUARDED.contains(w)
+            || scores[i] - scores[j] < 0.3
+        {
+            continue;
+        }
+        if swap.replace((pos, i)).is_some() {
+            return;
+        }
+    }
+    if let Some((pos, i)) = swap {
+        picks[pos] = i;
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let name = args
@@ -231,10 +274,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("用法  voice_path model.json cost < arcs.jsonl")?;
     let cost: f32 = args.next().ok_or("缺少选词门槛")?.parse()?;
     let model: Model = serde_json::from_slice(&std::fs::read(name)?)?;
-    let joint = match args.next().as_deref() {
-        None => false,
-        Some("--joint") => true,
-        _ => return Err("仅支持 --joint".into()),
+    let mode = args.next();
+    let joint = mode.is_some();
+    let dynamic = match mode.as_deref() {
+        None | Some("--joint") => false,
+        Some("--dynamic") => true,
+        _ => return Err("仅支持 --joint 或 --dynamic".into()),
     };
     if !model.valid() || !(0.0..=1.0).contains(&cost) || args.next().is_some() {
         return Err("模型或门槛有误".into());
@@ -256,7 +301,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("无效分数".into());
         }
         if joint {
-            let picks = protected_path(&arcs, &scores, cost);
+            let mut picks = protected_path(&arcs, &scores, cost);
+            if dynamic {
+                resolve_boundary(&arcs, &scores, cost, &mut picks);
+            }
             let trace: Vec<_> = picks
                 .iter()
                 .map(|&i| {
@@ -324,6 +372,52 @@ mod tests {
         a[0].3[0] = -1.;
         a[3].0 = "七点".into();
         assert!(!valid(&a));
+    }
+
+    fn candidate(word: &str, t: u32) -> Arc {
+        let mut a = arc(word, t, t);
+        for j in [0, 2, 41, 53] {
+            a.3[j] = 1.;
+        }
+        a
+    }
+
+    fn dynamic(arcs: &[Arc], scores: &[f32]) -> Vec<usize> {
+        let mut picks = protected_path(arcs, scores, 0.2);
+        resolve_boundary(arcs, scores, 0.2, &mut picks);
+        picks
+    }
+
+    #[test]
+    fn require_one_clear_switch_and_protect_meaning() {
+        let mut a = [arc("购", 0, 0), candidate("go", 0)];
+        assert_eq!(dynamic(&a, &[0.1, 0.95]), [1]);
+        assert_eq!(dynamic(&a, &[0.7, 0.95]), [0]);
+        assert_eq!(dynamic(&a, &[0.1, 0.79]), [0]);
+        for j in [2, 41, 53] {
+            a[1].3[j] = 0.5;
+            assert_eq!(dynamic(&a, &[0.1, 0.95]), [0]);
+            a[1].3[j] = 1.;
+        }
+        for word in ["不", "三", "7"] {
+            a[0] = arc(word, 0, 0);
+            assert_eq!(dynamic(&a, &[0.1, 0.95]), [0]);
+        }
+        for word in ["one", "million", "never", "tomorrow"] {
+            a = [arc("购", 0, 0), candidate(word, 0)];
+            assert_eq!(dynamic(&a, &[0.1, 0.95]), [0]);
+        }
+    }
+
+    #[test]
+    fn competing_boundaries_and_adjacent_han_keep_the_fixed_path() {
+        let mut a = [arc("购", 0, 0), candidate("go", 0), arc("买", 1, 1)];
+        assert_eq!(dynamic(&a, &[0.1, 0.95, 0.1]), [0, 2]);
+        a[2] = candidate("goal", 0);
+        assert_eq!(dynamic(&a, &[0.1, 0.95, 0.94]), [0]);
+        a[1] = candidate("go", 1);
+        a[2] = arc("买", 2, 2);
+        assert_eq!(dynamic(&a, &[0.1, 0.95, 0.1]), [0, 2]);
     }
 
     #[test]

@@ -154,10 +154,16 @@ fn input(line: &str, size: usize) -> Result<(String, Vec<Frame>), String> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let [path, flag, english, drafts, train] = args.as_slice()
-        && flag == "--joint"
+        && (flag == "--joint" || flag == "--dynamic")
     {
         let labels = vocabulary(&std::fs::read_to_string(path)?)?;
-        return joint::build(&labels, english.as_ref(), drafts.as_ref(), train.as_ref());
+        return joint::build(
+            &labels,
+            english.as_ref(),
+            drafts.as_ref(),
+            train.as_ref(),
+            flag == "--dynamic",
+        );
     }
     let [path] = args.as_slice() else {
         return Err("用法  acoustic tokens.txt < frames.ctc > words.lat".into());

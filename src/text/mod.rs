@@ -11,6 +11,7 @@ use crate::config::Settings;
 pub use field::Field;
 pub use habits::{Learner, clear_habits, forget_habit, habits};
 pub use spacing::{join, literal_context, space};
+pub use terms::protected_english;
 pub use words::{corrections, forget, remember, sensitive, validate};
 
 macro_rules! rx {

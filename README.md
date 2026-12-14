@@ -46,11 +46,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.12.0](https://github.com/aifllow/QingType/releases/download/v1.12.0/qingtype_1.12.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.12.0/qingtype_1.12.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.13.0](https://github.com/aifllow/QingType/releases/download/v1.13.0/qingtype_1.13.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.13.0/qingtype_1.13.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.12.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.12.0_amd64.deb
+   sha256sum -c qingtype_1.13.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.13.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
@@ -67,13 +67,15 @@
 
 把光标放进输入框，按住 F8 说话，松手看预览。按空格送进输入框，按 Esc 放弃。装了「文字整理」后，可以按 Tab 对照原话。
 
-说到「把代码推到 GitHub，明天再看」，不用在英文前后刻意停顿。你接着说，轻言在本机复听上一句。遇到没听全的英文，它会核对同一段声音里的几种听法。项目名和大小写，松手后再看一眼就好。
+说到「把代码推到 GitHub，明天再看」，不用在英文前后刻意停顿。你接着说，轻言在本机复听上一句。遇到没听全的英文，它会核对同一段声音里的几种听法。比如听成了 `intership`，[英文复核模型](docs/corpus.md#英文复核)会再看一遍，证据足够才补成 `internship`。
 
 [看悬浮条演示](https://aifllow.github.io/QingType/strip.mp4)　·　[听写和确认](docs/guide.md#听写和确认)
 
 ## 一口气说完
 
 试着说「第一步，检查文件。第二步，不要删除备份。」智能整理会把两步分行。说到「怎么换行」，这四个字仍留在原句里。按 `Tab` 就能对照原稿。
+
+如果电脑支持 NVIDIA 加速，装好「长文整理」并开启「说话时预先整理」，轻言就能趁你还在说时加载 4B 模型，松手后少等一会儿。
 
 ## 你在背的「古诗」，孩子在听的「故事」
 
@@ -87,9 +89,9 @@
 
 <img src="docs/media/speed.webp" width="780" alt="Rust 输入引擎单机测试，按键到生成候选 P95 为 3.66 毫秒">
 
-轻言用 Rust 管理按键和候选。继续往后打，整句解码会沿用前面已经算好的音节。听写在独立进程里跑。更新词库时，可以继续用旧词库打字，等新的准备好再换。
+轻言用 Rust 管理按键和候选。在多核电脑上，查词和组句可以同时进行。连打十几个字，如果首选里有同音错字，先看看后面几项有没有整句，省得删掉重来。听写在独立进程里跑。更新词库时，可以继续用旧词库打字，等新的准备好再换。
 
-同一台电脑，每轮回放 4,745 键，开启语境选词，未装行业包。三轮按键 P95 的中位数为 **3.08 毫秒**，计到生成候选。输入引擎峰值 **116.2 MiB**，不含桌面绘制和独立听写进程。
+同机多核，每轮回放 4,745 键，开启语境选词，未装行业包。三轮按键 P95 的中位数为 **2.995 毫秒**，计到生成候选。输入引擎峰值 **113.9 MiB**，不含桌面绘制和独立听写进程。
 
 [架构与源码](docs/architecture.md)　·　[性能和准确率](docs/verification.md)　·　[自己构建 .deb](docs/build.md)
 

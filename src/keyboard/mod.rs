@@ -503,6 +503,15 @@ impl Composer {
             } else {
                 1
             };
+            if i == 0
+                && complete
+                && !self.literal_context
+                && self.prose
+                && !self.transient
+                && let Some(s) = &mut self.sentences
+            {
+                s.prepare(keys, mode, &hint);
+            }
             let current = i == 0 && mode != primary;
             if let Some(r) = self
                 .decoder
@@ -776,7 +785,7 @@ impl Composer {
             let word = if raw == lower { name } else { &raw };
             items.insert(pos.min(items.len()), Choice::new(word.into(), active));
         }
-        let allow_industry = exact && preserve == 0 && extra.is_empty();
+        let allow_completion = exact && preserve == 0 && extra.is_empty();
         let mut pos = preserve + usize::from(adapted);
         for (word, weight, trend) in extra {
             let len = word.chars().count();
@@ -799,11 +808,11 @@ impl Composer {
             }
         }
         if !adapted && !self.custom(&lower) {
-            self.suggest(displaced, allow_industry);
+            self.suggest(displaced, allow_completion);
         }
     }
 
-    fn suggest(&mut self, displaced: Option<Choice>, allow_industry: bool) {
+    fn suggest(&mut self, displaced: Option<Choice>, allow_completion: bool) {
         if !self.prose
             || self.transient
             || self.literal_context
@@ -848,7 +857,7 @@ impl Composer {
         let (revised, original) = match (changed, displaced) {
             (Some(value), _) if !value.is_empty() && value != first.text => (value, first.clone()),
             (_, Some(old)) => (first.text.clone(), old),
-            _ if allow_industry => return self.industry_sentence(),
+            _ if allow_completion => return self.complete_sentence(),
             _ => return,
         };
         let mut suggestion = Choice::new(revised, first.mode);
@@ -858,10 +867,10 @@ impl Composer {
         self.choices.splice(..0, [suggestion, original]);
     }
 
-    fn industry_sentence(&mut self) {
+    fn complete_sentence(&mut self) {
         let first = &self.choices[0];
         let n = first.text.chars().count();
-        if !(5..=12).contains(&n)
+        if n < 5
             || self.replacing
             || self.original_view
             || first.alternate_split
@@ -875,6 +884,12 @@ impl Composer {
                 .get(PAGE - 1)
                 .is_some_and(|c| !c.corrected.is_empty())
         {
+            return;
+        }
+        if n > 12 {
+            if let Some(model) = &mut self.sentences {
+                model.extend(&self.learn_hint, &mut self.choices);
+            }
             return;
         }
         let Some((start, term)) = crate::install::industry::embedded(&self.learn_hint, n) else {

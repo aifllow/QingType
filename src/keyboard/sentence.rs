@@ -64,7 +64,66 @@ fn keep_native(primary: &str, first: &str, second: Option<&str>, n: usize, margi
         .any(|w| primary.contains(w) && !first.contains(w))
 }
 
+const WINDOW: usize = 16;
+
+fn window(hint: &str) -> String {
+    let end = hint
+        .match_indices(' ')
+        .nth(WINDOW - 1)
+        .map_or(hint.len(), |(i, _)| i);
+    hint[..end].replace(' ', "'")
+}
+
 impl Sentences {
+    pub fn prepare(&mut self, keys: &str, mode: Mode, hint: &str) {
+        match hint.split_whitespace().take(13).count() {
+            4..=12 if mode == Mode::Full => self.prefetch(keys),
+            4.. => self.prefetch(&window(hint)),
+            _ => (),
+        }
+    }
+
+    pub fn extend(&mut self, hint: &str, choices: &mut Vec<Choice>) {
+        let canonical = window(hint);
+        if !self.pending(&canonical) {
+            return;
+        }
+        let n = choices[0].text.chars().count();
+        let count = n.min(WINDOW);
+        let mode = choices[0].mode;
+        let mut pos = choices
+            .iter()
+            .take(PAGE)
+            .rposition(|c| !c.corrected.is_empty() || c.mode != mode || c.text.chars().count() == n)
+            .unwrap_or(0)
+            + 1;
+        if pos >= PAGE {
+            return;
+        }
+        let mut buf = [0; 1024];
+        for (text, sound) in self.decode(&canonical, &mut buf) {
+            if sound != canonical || !han(text) || text.chars().count() != count {
+                continue;
+            }
+            let first = &choices[0].text;
+            // A continuation keeps the native tail and must match the last two characters at the join.
+            let Some((prefix, tail)) = first.split_at_checked(text.len()) else {
+                continue;
+            };
+            if !tail.is_empty() && !text.chars().rev().take(2).eq(prefix.chars().rev().take(2)) {
+                continue;
+            }
+            let full = text.to_owned() + tail;
+            if super::preserves_markers(first, &full) && !choices.iter().any(|c| c.text == full) {
+                choices.insert(pos, Choice::new(full, mode));
+                pos += 1;
+                if pos == PAGE {
+                    break;
+                }
+            }
+        }
+    }
+
     pub fn combine(&mut self, raw: &str, r: &mut Reading, neural: bool) -> bool {
         let n = r.hint.split_whitespace().count();
         if !(4..=12).contains(&n) || r.choices[0].text.chars().count() != n {
@@ -77,7 +136,7 @@ impl Sentences {
             &canonical
         };
         let resplit = r.mode == Mode::Full && !raw.contains('\'');
-        let mut buf = [0u8; 1024];
+        let mut buf = [0; 1024];
         let mut margin = 0.;
         let mut lines = Vec::with_capacity(PAGE + 1);
         for (i, (text, sound)) in self.decode(code, &mut buf).enumerate() {
@@ -209,5 +268,34 @@ fn both_layouts_use_the_same_syllables() {
             1
         );
         assert!(reading.choices.iter().any(|c| c.text == "六点"));
+    }
+}
+
+#[test]
+fn long_sentences_preserve_full_choices_and_corrections() {
+    let mut model = Sentences::open(PAGE as u32, true).unwrap();
+    let hint = "qing ba ming tian xia wu de hui yi shi jian fa gei wo";
+    for mode in [Mode::Full, Mode::Double] {
+        let mut choices = [
+            "请把明天下午的会议时间发给窝",
+            "请把明天下午的会议时间发给握",
+            "请把明天下午的会意时间发给我",
+            "请把",
+            "请",
+        ]
+        .map(|s| Choice::new(s.into(), mode))
+        .to_vec();
+        choices[2].corrected = "correction".into();
+        let old = choices.clone();
+        model.prepare("", mode, hint);
+        model.extend(hint, &mut choices);
+        assert!(choices[..3].iter().zip(&old).all(|(a, b)| a.text == b.text));
+        assert!(
+            choices
+                .iter()
+                .take(PAGE)
+                .any(|c| c.text == "请把明天下午的会议时间发给我" && c.mode == mode)
+        );
+        assert_eq!(choices.last().unwrap().text, "请");
     }
 }

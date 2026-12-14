@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::{lexicon::Lexicon, table::Table, terms};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,6 +25,8 @@ pub struct Proposal {
 pub struct Decision {
     pub range: std::ops::Range<usize>,
     pub options: Vec<Proposal>,
+    fallback: Option<usize>,
+    first_in_segment: bool,
 }
 
 impl Model {
@@ -53,9 +57,21 @@ impl Model {
     }
 
     pub fn rewrite(&self, text: &mut String, decisions: &[Decision]) {
+        let mut recovered = false;
         for d in decisions.iter().rev() {
-            if let Some(name) = self.choose(&d.options) {
+            let best = self.choose(&d.options).or_else(|| {
+                if recovered {
+                    return None;
+                }
+                let word = d.options.get(d.fallback?)?;
+                recovered = true;
+                Some(word.name.as_str())
+            });
+            if let Some(name) = best {
                 text.replace_range(d.range.clone(), name);
+            }
+            if d.first_in_segment {
+                recovered = false;
             }
         }
     }
@@ -148,20 +164,7 @@ impl Index {
                 }
             }
         }
-        let mut tmp = String::with_capacity(raw.len() + 1);
-        for i in 0..=raw.len() {
-            for ch in 'a'..='z' {
-                tmp.clear();
-                tmp.push_str(&raw[..i]);
-                tmp.push(ch);
-                tmp.push_str(&raw[i..]);
-                add(&tmp);
-                if i < raw.len() {
-                    tmp.remove(i + 1);
-                    add(&tmp);
-                }
-            }
-        }
+        letter_edits(raw, &mut add);
         let code = key(raw);
         let bucket = self.phonetic.values(&code);
         if bucket.clone().nth(48).is_none() {
@@ -182,6 +185,23 @@ impl Index {
             }
         }
         names
+    }
+}
+
+fn letter_edits(raw: &str, mut add: impl FnMut(&str)) {
+    let mut tmp = String::with_capacity(raw.len() + 1);
+    for i in 0..=raw.len() {
+        for ch in 'a'..='z' {
+            tmp.clear();
+            tmp.push_str(&raw[..i]);
+            tmp.push(ch);
+            tmp.push_str(&raw[i..]);
+            add(&tmp);
+            if i < raw.len() {
+                tmp.remove(i + 1);
+                add(&tmp);
+            }
+        }
     }
 }
 
@@ -289,9 +309,15 @@ impl Lexicon {
                 });
             }
             if !options.is_empty() {
+                let fallback = recovery::choose(m.as_str(), &options).filter(|&i| {
+                    self.canonical(&options[i].name).is_none()
+                        && heard.iter().filter(|w| *w == raw).nth(1).is_none()
+                });
                 decisions.push(Decision {
                     range: m.range(),
                     options,
+                    fallback,
+                    first_in_segment: decisions.is_empty(),
                 })
             }
         }
@@ -329,6 +355,44 @@ mod tests {
             model.choose(&[candidate("one", 2.), candidate("two", 1.)]),
             Some("one")
         );
+    }
+
+    #[test]
+    fn recovery_follows_the_active_threshold_once_per_segment() {
+        let decision = |i, first_in_segment, score| {
+            let mut features = [0.; 18];
+            features[0] = score;
+            Decision {
+                range: i..i + 1,
+                options: vec![
+                    Proposal {
+                        name: "first".into(),
+                        features,
+                    },
+                    Proposal {
+                        name: "second".into(),
+                        features: [0.; 18],
+                    },
+                ],
+                fallback: Some(1),
+                first_in_segment,
+            }
+        };
+        let choices = [
+            decision(0, true, 0.),
+            decision(2, false, 2.),
+            decision(4, true, 0.),
+        ];
+        for (threshold, expected) in [(1., "second first second"), (3., "a second second")] {
+            let mut text = "a b c".to_string();
+            Model {
+                weights: [1.; 18],
+                threshold,
+                margin: 0.5,
+            }
+            .rewrite(&mut text, &choices);
+            assert_eq!(text, expected);
+        }
     }
 
     #[test]

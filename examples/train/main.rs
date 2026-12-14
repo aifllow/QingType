@@ -48,6 +48,7 @@ fn decode() -> Result<(), Box<dyn std::error::Error>> {
         let key = sounds.replace(' ', "'");
         let mut buf = [0; 1024];
         model.clear();
+        model.prefetch(&key);
         let words: Vec<_> = model
             .decode(&key, &mut buf)
             .filter(|(w, s)| *s == key && w.len() == gold.len())

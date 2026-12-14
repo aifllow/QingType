@@ -1,4 +1,8 @@
-use std::{ffi::c_void, ptr::NonNull};
+use std::{
+    ffi::c_void,
+    ptr::NonNull,
+    sync::mpsc::{Receiver, SyncSender, sync_channel},
+};
 
 unsafe extern "C" {
     fn sentence_new(nbest: u32) -> *mut c_void;
@@ -14,41 +18,153 @@ unsafe extern "C" {
     ) -> usize;
 }
 
-pub struct Sentences {
-    ptr: NonNull<c_void>,
-    pub margin: f32,
+struct Session(NonNull<c_void>);
+
+impl Session {
+    fn new(nbest: u32) -> Option<Self> {
+        NonNull::new(unsafe { sentence_new(nbest) }).map(Self)
+    }
+
+    fn clear(&mut self) {
+        unsafe { sentence_clear(self.0.as_ptr()) }
+    }
+
+    fn read(&mut self, keys: &str, buf: &mut [u8; 1024], margin: &mut f32) -> usize {
+        unsafe {
+            sentence_read(
+                self.0.as_ptr(),
+                keys.as_ptr(),
+                keys.len(),
+                buf.as_mut_ptr(),
+                buf.len(),
+                margin,
+            )
+        }
+    }
 }
 
-impl Drop for Sentences {
+impl Drop for Session {
     fn drop(&mut self) {
-        unsafe { sentence_free(self.ptr.as_ptr()) }
+        unsafe { sentence_free(self.0.as_ptr()) }
     }
+}
+
+type Beam = (Box<[u8; 1024]>, usize, f32);
+enum Job {
+    Decode(String, SyncSender<Beam>),
+    Clear,
+}
+
+enum Engine {
+    Local(Session),
+    Worker(SyncSender<Job>),
+}
+
+pub struct Sentences {
+    engine: Engine,
+    pending: Option<(String, Receiver<Beam>)>,
+    pub margin: f32,
 }
 
 impl Sentences {
     pub fn new(nbest: u32) -> Option<Self> {
-        NonNull::new(unsafe { sentence_new(nbest) }).map(|p| Self { ptr: p, margin: 0. })
+        let worker = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+        Self::open(nbest, worker)
+    }
+
+    pub(super) fn open(nbest: u32, worker: bool) -> Option<Self> {
+        let engine = if worker && let Some(jobs) = Self::worker(nbest) {
+            Engine::Worker(jobs)
+        } else {
+            Engine::Local(Session::new(nbest)?)
+        };
+        Some(Self {
+            engine,
+            pending: None,
+            margin: 0.,
+        })
+    }
+
+    fn worker(nbest: u32) -> Option<SyncSender<Job>> {
+        let (jobs, queue) = sync_channel::<Job>(1);
+        let (ready, started) = sync_channel(0);
+        std::thread::Builder::new()
+            .name("sentence".into())
+            .spawn(move || {
+                let Some(mut session) = Session::new(nbest) else {
+                    return;
+                };
+                let _ = ready.send(());
+                for job in queue {
+                    let Job::Decode(keys, reply) = job else {
+                        session.clear();
+                        continue;
+                    };
+                    let mut buf = Box::new([0; 1024]);
+                    let mut margin = 0.;
+                    let size = session.read(&keys, &mut buf, &mut margin);
+                    let _ = reply.send((buf, size, margin));
+                }
+            })
+            .ok()?;
+        started.recv().ok()?;
+        Some(jobs)
     }
 
     pub fn clear(&mut self) {
-        unsafe { sentence_clear(self.ptr.as_ptr()) }
+        self.pending = None;
+        match &mut self.engine {
+            Engine::Local(session) => session.clear(),
+            Engine::Worker(jobs) => {
+                let _ = jobs.send(Job::Clear);
+            }
+        }
+    }
+
+    // Each request owns its reply channel. A dropped receiver discards a stale result.
+    pub fn prefetch(&mut self, keys: &str) {
+        self.request(keys, false);
+    }
+
+    fn request(&mut self, keys: &str, required: bool) {
+        if let Engine::Worker(jobs) = &self.engine {
+            let (tx, rx) = sync_channel(1);
+            let job = Job::Decode(keys.into(), tx);
+            let sent = if required {
+                jobs.send(job).is_ok()
+            } else {
+                jobs.try_send(job).is_ok()
+            };
+            self.pending = sent.then(|| (keys.into(), rx));
+        }
+    }
+
+    pub fn pending(&self, keys: &str) -> bool {
+        self.pending.as_ref().is_some_and(|(code, _)| code == keys)
+    }
+
+    fn read(&mut self, keys: &str, buf: &mut [u8; 1024]) -> usize {
+        if let Engine::Local(session) = &mut self.engine {
+            return session.read(keys, buf, &mut self.margin);
+        }
+        if !self.pending(keys) {
+            self.request(keys, true);
+        }
+        let Some((data, size, margin)) = self.pending.take().and_then(|(_, rx)| rx.recv().ok())
+        else {
+            return 0;
+        };
+        self.margin = margin;
+        buf[..size].copy_from_slice(&data[..size]);
+        size
     }
 
     pub fn decode<'a>(
         &mut self,
         keys: &str,
-        buf: &'a mut [u8],
+        buf: &'a mut [u8; 1024],
     ) -> impl Iterator<Item = (&'a str, &'a str)> + use<'a> {
-        let size = unsafe {
-            sentence_read(
-                self.ptr.as_ptr(),
-                keys.as_ptr(),
-                keys.len(),
-                buf.as_mut_ptr(),
-                buf.len(),
-                &mut self.margin,
-            )
-        };
+        let size = self.read(keys, buf);
         let mut fields = std::str::from_utf8(&buf[..size])
             .unwrap_or_default()
             .split_terminator('\0');
@@ -58,8 +174,9 @@ impl Sentences {
 
 #[test]
 fn incremental_decoding_matches_new_context_after_edits() {
-    let mut live = Sentences::new(4).unwrap();
-    let mut fresh = Sentences::new(4).unwrap();
+    let mut live = Sentences::open(4, true).unwrap();
+    let mut fresh = Sentences::open(4, false).unwrap();
+    live.prefetch("mingtianxiawu");
     for keys in [
         "jintianxiawu",
         "jintianxiawuyou",
@@ -70,6 +187,7 @@ fn incremental_decoding_matches_new_context_after_edits() {
         "qingquerenhuiyishijian",
     ] {
         fresh.clear();
+        live.prefetch(keys);
         let mut a = [0; 1024];
         let mut b = [0; 1024];
         let expected = fresh.decode(keys, &mut a).collect::<Vec<_>>();
@@ -77,4 +195,32 @@ fn incremental_decoding_matches_new_context_after_edits() {
         assert_eq!(live.decode(keys, &mut b).collect::<Vec<_>>(), expected);
         assert_eq!(live.margin, fresh.margin);
     }
+}
+
+#[test]
+fn superseded_predictions_are_never_reused() {
+    let mut model = Sentences::open(4, true).unwrap();
+    let mut buf = [0; 1024];
+    for clear in [false, true] {
+        model.prefetch("jintianxiawu");
+        if clear {
+            model.clear();
+        }
+        let (_, sound) = model.decode("nihaoshijie", &mut buf).next().unwrap();
+        assert_eq!(sound, "ni'hao'shi'jie");
+    }
+}
+
+#[test]
+fn optional_search_skips_a_full_queue() {
+    let (jobs, queue) = sync_channel(1);
+    jobs.send(Job::Clear).unwrap();
+    let mut model = Sentences {
+        engine: Engine::Worker(jobs),
+        pending: None,
+        margin: 0.,
+    };
+    model.prefetch("qingniqueren");
+    assert!(model.pending.is_none());
+    assert!(matches!(queue.try_recv(), Ok(Job::Clear)));
 }

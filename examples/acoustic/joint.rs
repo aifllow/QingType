@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Write},
     path::Path,
+    sync::LazyLock,
     time::Instant,
 };
 
@@ -23,10 +24,12 @@ struct Counts {
     terms: HashSet<String>,
     freq: HashMap<String, u32>,
     pairs: HashMap<String, HashMap<String, u32>>,
+    before: HashMap<String, u32>,
+    after: HashMap<String, u32>,
 }
 
 impl Counts {
-    fn load(train: &Path) -> Result<Self> {
+    fn load(train: &Path, dynamic: bool) -> Result<Self> {
         let mut counts = Self::default();
         for word in BufReader::new(File::open("/usr/share/dict/american-english")?).lines() {
             let word = word?;
@@ -52,7 +55,11 @@ impl Counts {
         for line in BufReader::new(File::open(train)?).lines() {
             let line = line?;
             let text = line.splitn(4, '\t').nth(3).ok_or("训练清单缺少正文")?;
-            counts.observe(text);
+            if dynamic {
+                counts.mixed(text);
+            } else {
+                counts.observe(text);
+            }
         }
         Ok(counts)
     }
@@ -60,31 +67,116 @@ impl Counts {
     fn observe(&mut self, text: &str) {
         let text = text.to_ascii_lowercase();
         for run in text.split(|c: char| !(c.is_ascii_lowercase() || c == ' ')) {
-            let mut prev = None;
-            for w in words(run) {
-                *self.freq.entry(w.into()).or_default() += 1;
-                if let Some(left) = prev {
-                    *self
-                        .pairs
-                        .entry(left)
-                        .or_default()
-                        .entry(w.into())
-                        .or_default() += 1;
-                }
-                prev = Some(w.into());
-            }
+            self.sequence(words(run));
         }
     }
 
-    fn pair(&self, a: &str, b: &str) -> f32 {
-        (self
-            .pairs
+    fn mixed(&mut self, text: &str) {
+        static UNITS: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new("[一-鿿0-9]|[a-z]+").unwrap());
+        let lower = text.to_lowercase();
+        let words = UNITS.find_iter(&lower).map(|m| m.as_str());
+        self.sequence(std::iter::once("<").chain(words).chain([">"]));
+    }
+
+    fn sequence<'a>(&mut self, words: impl Iterator<Item = &'a str>) {
+        let mut prev: Option<&str> = None;
+        for word in words {
+            *self.freq.entry(word.into()).or_default() += 1;
+            if let Some(left) = prev {
+                *self
+                    .pairs
+                    .entry(left.into())
+                    .or_default()
+                    .entry(word.into())
+                    .or_default() += 1;
+                if english(left) {
+                    *self.before.entry(word.into()).or_default() += 1;
+                }
+                if english(word) {
+                    *self.after.entry(left.into()).or_default() += 1;
+                }
+            }
+            prev = Some(word);
+        }
+    }
+
+    fn count(&self, a: &str, b: &str) -> f32 {
+        self.pairs
             .get(a)
             .and_then(|m| m.get(b))
             .copied()
-            .unwrap_or(0) as f32)
-            .ln_1p()
+            .unwrap_or(0) as f32
     }
+
+    fn pair(&self, a: &str, b: &str) -> f32 {
+        self.count(a, b).ln_1p()
+    }
+
+    fn transition(&self, neighbor: &str, count: f32, switches: &HashMap<String, u32>) -> [f32; 3] {
+        if self.freq.is_empty() {
+            return [0.; 3];
+        }
+        let n = self.freq.get(neighbor).copied().unwrap_or(0) as f32;
+        let changes = switches.get(neighbor).copied().unwrap_or(0) as f32;
+        [
+            count.ln_1p(),
+            (20. * count / (n + 2.)).ln_1p(),
+            (changes + 0.5) / (n + 1.),
+        ]
+    }
+
+    fn enrich(&self, arcs: &mut [Arc]) {
+        let guide = |a: &Arc| a.3[0] < 0. || a.3[20] > 0.;
+        for i in 0..arcs.len() {
+            let (word, l, r, _) = &arcs[i];
+            let left = arcs
+                .iter()
+                .rfind(|a| guide(a) && a.2 < *l)
+                .map_or("<", |a| a.0.as_str());
+            let right = arcs
+                .iter()
+                .find(|a| guide(a) && a.1 > *r)
+                .map_or(">", |a| a.0.as_str());
+            let before = self.transition(left, self.count(left, word), &self.after);
+            let after = self.transition(right, self.count(word, right), &self.before);
+            let mut local = [0f32; 2];
+            let mut overlap = [0f32; 5];
+            let latin = english(word);
+            if latin {
+                for (_, t, _, x) in arcs.iter().filter(|a| a.3[0] < 0.) {
+                    if l <= t && t <= r {
+                        local[0] = local[0].max(x[2]);
+                    } else if l.abs_diff(*t) == 1 || r.abs_diff(*t) == 1 {
+                        local[1] = local[1].max(x[2]);
+                    }
+                }
+            } else {
+                local = [flag(english(left)), flag(english(right))];
+                for (_, _, _, x) in arcs
+                    .iter()
+                    .filter(|a| a.3[0] > 0. && a.1 <= *l && *l <= a.2)
+                {
+                    for (v, j) in overlap.iter_mut().zip([11, 20, 41, 32, 53]) {
+                        *v = v.max(x[j]);
+                    }
+                }
+            }
+            let freq = self.freq.get(word).copied().unwrap_or(0) as f32;
+            let x = &mut arcs[i].3;
+            if !latin {
+                x[13] = freq.ln_1p();
+                x[14..19].copy_from_slice(&overlap);
+            }
+            x[47..49].copy_from_slice(&local);
+            [x[26], x[30], x[51]] = before;
+            [x[27], x[31], x[52]] = after;
+        }
+    }
+}
+
+fn english(word: &str) -> bool {
+    word.bytes().all(|b| b.is_ascii_lowercase())
 }
 
 struct Peak {
@@ -378,8 +470,14 @@ fn graph(
     Ok(arcs)
 }
 
-pub(super) fn build(labels: &[String], english: &Path, drafts: &Path, train: &Path) -> Result<()> {
-    let counts = Counts::load(train)?;
+pub(super) fn build(
+    labels: &[String],
+    english: &Path,
+    drafts: &Path,
+    train: &Path,
+    dynamic: bool,
+) -> Result<()> {
+    let counts = Counts::load(train, dynamic)?;
     let mut other = BufReader::new(File::open(english)?).lines();
     let mut text = BufReader::new(File::open(drafts)?).lines();
     let mut out = io::LineWriter::new(io::stdout().lock());
@@ -394,7 +492,10 @@ pub(super) fn build(labels: &[String], english: &Path, drafts: &Path, train: &Pa
         }
         let clock = Instant::now();
         let tracks = [main, second].map(|f| Track::new(labels, &f));
-        let arcs = graph(labels, &tracks, &draft, &counts)?;
+        let mut arcs = graph(labels, &tracks, &draft, &counts)?;
+        if dynamic {
+            counts.enrich(&mut arcs);
+        }
         times.push(clock.elapsed().as_micros());
         serde_json::to_writer(&mut out, &(id, arcs))?;
         writeln!(out)?;
@@ -445,5 +546,22 @@ mod tests {
         assert!(c.pair("friday", "morning") > 0.);
         assert_eq!(c.pair("shared", "meeting"), 0.);
         assert_eq!(c.pair("meeting", "friday"), 0.);
+    }
+
+    #[test]
+    fn mixed_context_compares_overlapping_languages() {
+        let mut c = Counts::default();
+        c.mixed("中，GO 7");
+        let mut arcs = decode(&[1, 1, 0, 2], &[3, 0, 0, 0]).unwrap();
+        c.enrich(&mut arcs);
+        let x = |w: &str| &arcs.iter().find(|a| a.0 == w).unwrap().3;
+        assert_eq!(x("中")[13], 1f32.ln_1p());
+        assert_eq!(x("中")[16], 1.);
+        assert_eq!(x("中")[52], 0.75);
+        assert_eq!(x("go")[47], 1.);
+        assert_eq!(x("go")[48], 0.);
+        assert_eq!(x("go")[27], 1f32.ln_1p());
+        assert_eq!(x("go")[51], 0.25);
+        assert_eq!(x("go")[52], 0.75);
     }
 }

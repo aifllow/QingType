@@ -70,6 +70,11 @@ pub(crate) fn spoken_aliases() -> &'static regex::Regex {
     rx!(r"乌[班邦本布斑]图|乌班兔|(?:青年|[轻清青][岩颜盐]|[清青]言)的?输入法")
 }
 
+pub fn protected_english(word: &str, reserved: &[&str]) -> bool {
+    custom(word, reserved)
+        || rx!(r"^(?:no|not|never|cannot|without|none|today|tomorrow|yesterday|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion)$").is_match(word)
+}
+
 pub(crate) fn custom(word: &str, reserved: &[&str]) -> bool {
     reserved.iter().any(|name| {
         name.eq_ignore_ascii_case(word)

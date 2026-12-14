@@ -1,5 +1,5 @@
 {
-  "digest": "9317a6b1367123ec89f890453ebba5535330917933853b77641ba4bcb4bb3c65",
+  "digest": "3babcc72dcace2cf4c4e3afa82f34bc3a715038689f5ac7b76768a0c4e5d28e4",
   "validation": {
     "samples": 213,
     "reference": 851,
@@ -7,17 +7,17 @@
     "base": 588,
     "base_predicted": 792,
     "dictionary": 598,
-    "hits": 612,
+    "hits": 613,
     "predicted": 791,
-    "changed": 24,
-    "improved": 23,
+    "changed": 25,
+    "improved": 24,
     "lost": 0,
     "unchanged_score": 1,
     "unseen": 87,
     "unseen_hits": 54,
     "missing": 12,
     "clean": 61,
-    "exact": 74,
+    "exact": 75,
     "damaged": 0
   },
   "tai": {
