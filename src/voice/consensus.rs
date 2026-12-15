@@ -127,6 +127,73 @@ fn tokens<'a>(s: &'a str, reserved: &[&str]) -> Vec<Match<'a>> {
         .collect()
 }
 
+fn same_neighbor(
+    text: &str,
+    words: &[Match<'_>],
+    other: &str,
+    line: &[Match<'_>],
+    i: usize,
+) -> bool {
+    [i.checked_sub(1), Some(i + 1)]
+        .into_iter()
+        .flatten()
+        .any(|j| {
+            let (Some(a), Some(b)) = (words.get(j), line.get(j)) else {
+                return false;
+            };
+            if a.len() < 4 || !a.as_str().eq_ignore_ascii_case(b.as_str()) {
+                return false;
+            }
+            let (l, r) = (i.min(j), i.max(j));
+            let gap = text[words[l].end()..words[r].start()].trim();
+            gap.len() <= 12
+                && gap
+                    .chars()
+                    .all(|c| matches!(c, '㐀'..='鿿' | ' ' | '，' | ','))
+                && gap == other[line[l].end()..line[r].start()].trim()
+        })
+}
+
+fn completion<'a>(
+    dict: &lexicon::Lexicon,
+    text: &str,
+    words: &[Match<'_>],
+    pos: usize,
+    readings: [&'a str; 3],
+    tracks: &[Vec<Match<'a>>; 3],
+) -> Option<&'a str> {
+    let token = words[pos];
+    let raw = token.as_str();
+    let full = *tracks[0].get(pos)?;
+    let name = full.as_str();
+    let suffix = name.strip_prefix(raw)?;
+    if !(2..=6).contains(&suffix.len())
+        || !terms::ENGLISH.words.contains(name)
+        || terms::ENGLISH.names.contains(name)
+        || terms::protected_english(name, &[])
+        || dict.canonical(name).is_some_and(|word| word != name)
+        || words.iter().any(|w| w.as_str().eq_ignore_ascii_case(name))
+        || !text.chars().any(|c| matches!(c, '㐀'..='鿿'))
+        || !same_neighbor(text, words, readings[0], &tracks[0], pos)
+    {
+        return None;
+    }
+    let here = context(text, token.range());
+    if here != context(readings[0], full.range()) {
+        return None;
+    }
+    let mut supported = false;
+    for w in &tracks[2] {
+        if aligned(here, context(readings[2], w.range())) {
+            if !w.as_str().eq_ignore_ascii_case(name) {
+                return None;
+            }
+            supported = true;
+        }
+    }
+    supported.then_some(name)
+}
+
 fn fragments<'a>(
     dict: &'a lexicon::Lexicon,
     text: &str,
@@ -249,13 +316,24 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
         let caps = raw.bytes().all(|b| b.is_ascii_uppercase());
         if key.len() < 3
             || dict.canonical(&key).is_some()
-            || dict.lookup(&key).is_some()
             || terms::established(&key)
             || terms::ENGLISH.acronyms.contains(&key)
         {
             continue;
         }
         let here = context(text, m.range());
+        let known = dict.lookup(&key);
+        if raw == key
+            && (4..=12).contains(&key.len())
+            && known.is_none_or(|(_, weight)| weight < 80)
+            && let Some(name) = completion(&dict, text, &original, position, readings, &tracks)
+        {
+            edits.push((m.range(), name.to_owned()));
+            continue;
+        }
+        if known.is_some() {
+            continue;
+        }
         if let Some(name) = compound(
             &dict,
             text,
@@ -495,6 +573,12 @@ pub(super) fn restore(text: &mut String, readings: [&str; 3], reserved: &[&str],
                     && text[..m.start()] == other[..v.start()]
                     && text[m.end()..] == other[v.end()..]
                     && text.chars().any(|c| matches!(c, '㐀'..='鿿'));
+                if confirmed
+                    && first.starts_with(&key)
+                    && (raw != key || here.1.starts_with(|c: char| c.is_ascii_digit()))
+                {
+                    continue;
+                }
                 if close || expanded(&key, &first) || piece {
                     offer(
                         name.into(),
@@ -696,6 +780,73 @@ mod tests {
         let mut s = "觉得 optamistic 吗".to_owned();
         restore(&mut s, ["觉得 optaistic 吗", "", "觉得 OPTIMSTIC 吗"], &[]);
         assert_eq!(s, "觉得 optimistic 吗");
+    }
+
+    #[test]
+    fn clipped_stems_need_a_stable_neighbor_and_independent_context() {
+        let raw = "请看 rese topic 的内容";
+        let full = "请看 research topic 的内容";
+        for (other, local, live, reserved, expected) in [
+            (full, raw, "", &[][..], raw),
+            (full, raw, "请看 RESET TOPIC", &[], raw),
+            (full, raw, "请看 RESERVE TOPIC", &[], raw),
+            (full, "", "请看 RESEARCH TOPIC", &[], full),
+            (full, "", "", &[], raw),
+            (full, "", "完全无关的内容", &[], raw),
+            (full, raw, "请看 RESE TOPIC", &[], raw),
+            (full, raw, "请看 RESEARCH TOPIC", &["rese"], raw),
+            (full, raw, "请看 RESEARCH TOPIC", &["research"], raw),
+            ("请看 research topic.js 的内容", raw, "", &[], raw),
+            ("请看 research topic 的内容", "请看 rese 报告", "", &[], raw),
+            ("请看 research tools 的内容", raw, "", &[], raw),
+            ("请看 research 42 topic 的内容", raw, "", &[], raw),
+        ] {
+            let mut s = raw.to_owned();
+            restore(&mut s, [other, local, live], reserved);
+            assert_eq!(s, expected, "{other} {local} {live}");
+        }
+        for (raw, full) in [
+            ("请看 work topic", "请看 working topic"),
+            ("请看 Rese topic", "请看 research topic"),
+            ("请看 rese.js topic", "请看 research.js topic"),
+            ("请看 rese 42 topic", "请看 research 42 topic"),
+        ] {
+            let mut s = raw.to_owned();
+            restore(&mut s, [full, raw, full], &[]);
+            assert_eq!(s, raw);
+        }
+    }
+
+    #[test]
+    fn two_readings_can_complete_a_weak_dictionary_entry() {
+        let mut s = "从 ment issue 的角度来看".to_owned();
+        let full = "从 mental issue 的角度来看";
+        let local = s.clone();
+        restore(&mut s, [full, &local, "从 MENTAL ISSUE 角度来看"], &[]);
+        assert_eq!(s, full);
+    }
+
+    #[test]
+    fn a_single_longer_reading_cannot_override_a_technical_phrase() {
+        let raw = "请把这个 repo 里的 settings 发一下";
+        let full = "请把这个 report 里的 settings 发一下";
+        for live in [
+            "请把这个里的 SETTINGS 发一下",
+            "请把这个 REPO 目录里的 SETTINGS 发一下",
+            "请把这个 REPOSITORY 目录里的设置发一下",
+        ] {
+            let mut s = raw.to_owned();
+            restore(&mut s, [full, "", live], &[]);
+            assert_eq!(s, raw);
+        }
+        for (raw, full) in [
+            ("请把这个 repo clone 下来", "请把这个 report clone 下来"),
+            ("这行 impl trait 的实现", "这行 implement trait 的实现"),
+        ] {
+            let mut s = raw.to_owned();
+            restore(&mut s, [full, raw, ""], &[]);
+            assert_eq!(s, raw);
+        }
     }
 
     #[test]

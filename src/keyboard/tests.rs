@@ -476,3 +476,96 @@ fn spelling_evidence_can_only_promote_compatible_words() {
     assert_eq!(mixed[0].text, "今天五点建");
     assert_eq!(mixed[2].mode, Mode::Full);
 }
+
+#[test]
+fn initials_preserve_the_first_four_and_learn_only_the_keys() {
+    let (dir, mut c) = sandbox(false);
+    c.sentences = None;
+    type_keys(&mut c, "srkl");
+    let before: Vec<_> = c.choices.iter().map(|x| x.text.clone()).collect();
+    c.sentences = sentence::Sentences::open(PAGE as u32, false);
+    c.refresh();
+    let mut after: Vec<_> = c.choices.iter().map(|x| x.text.clone()).collect();
+    assert_eq!(after.remove(PAGE - 1), "生日快乐");
+    assert_eq!(after, before);
+    assert!(c.choices[PAGE - 1].alternate_split);
+    assert_eq!(c.select(PAGE - 1).as_deref(), Some("生日快乐"));
+    c.memory = Memory::new(dir.path());
+    c.break_context();
+    type_keys(&mut c, "srkl");
+    assert!(c.personalized);
+    assert_eq!(c.choices[0].text, "生日快乐");
+    assert!(c.forget());
+    assert!(!c.personalized);
+    assert!(!c.choices.iter().any(|x| x.alternate_split));
+}
+
+#[test]
+fn initials_respect_protected_candidates_and_user_intent() {
+    let (_dir, mut c) = sandbox(false);
+    c.sentences = sentence::Sentences::open(PAGE as u32, false);
+    type_keys(&mut c, "srkl");
+    let mut word = c.choices.remove(PAGE - 1);
+    word.shared = true;
+    c.choices.push(word);
+    let n = c.choices.len();
+    c.suggest_initials();
+    assert_eq!(c.choices.len(), n);
+    assert!(c.choices.pop().unwrap().shared);
+    c.choices[PAGE - 1].corrected = "srk".into();
+    c.suggest_initials();
+    assert_eq!(c.choices[PAGE - 1].corrected, "srk");
+    for i in 0..5 {
+        c.original_view = i == 0;
+        c.replacing = i == 1;
+        c.literal_context = i == 2;
+        c.transient = i == 3;
+        if i == 4 {
+            c.prefs.phrases.insert("srkl".into(), "私人口令".into());
+        }
+        c.refresh();
+        assert!(!c.choices.iter().any(|x| x.alternate_split));
+    }
+}
+
+#[test]
+fn word_edges_use_only_a_complete_highlighted_word() {
+    let (_dir, mut c) = sandbox(false);
+    type_keys(&mut c, "yinhang");
+    c.pos = c.choices.iter().position(|x| x.text == "银行").unwrap();
+    assert_eq!(c.word_edge(false).as_deref(), Some("银"));
+    assert_eq!(c.word_edge(true).as_deref(), Some("行"));
+    assert_eq!(c.raw(), "yinhang");
+    c.replacing = true;
+    assert!(c.word_edge(false).is_none());
+    c.replacing = false;
+    c.choices[c.pos].span = Span::Parsed(3);
+    assert!(c.word_edge(true).is_none());
+    for text in ["行", "GitHub", "打个电话吧"] {
+        c.choices[c.pos] = Choice::new(text.into(), Mode::Full);
+        assert!(c.word_edge(false).is_none());
+    }
+}
+
+#[test]
+fn local_correction_keeps_other_sentence_choices() {
+    let (_dir, mut c) = sandbox(false);
+    type_keys(&mut c, "niweishenmemiaomiaojiao");
+    let pick = |c: &mut Composer, target: &str| {
+        let pos = c
+            .choices
+            .iter()
+            .take(PAGE)
+            .position(|x| x.text == target)
+            .unwrap();
+        assert_eq!(c.select(pos).as_deref(), Some(target));
+        c.break_context();
+    };
+    pick(&mut c, "你为甚么喵喵叫");
+    let raw = "niweishenmebuzhijiechaoleta";
+    type_keys(&mut c, raw);
+    assert!(c.choices[0].text.starts_with("你为甚么"));
+    pick(&mut c, "你为什么不直接炒了他");
+    type_keys(&mut c, raw);
+    assert_eq!(c.choices[0].text, "你为什么不直接炒了他");
+}

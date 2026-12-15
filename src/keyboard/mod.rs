@@ -1,7 +1,7 @@
 mod attention;
 mod contrast;
 mod editing;
-mod ime;
+pub mod ime;
 mod learning;
 mod mixed;
 #[cfg(feature = "experimental-msime")]
@@ -692,10 +692,14 @@ impl Composer {
                     && !self.transient
                     && self.prose
                     && items.is_empty();
+                let short_page = items.len() == 1
+                    && best.choices.get(PAGE - 2).is_none_or(|c| {
+                        c.text.chars().count() != best.choices[0].text.chars().count()
+                    });
                 let paths = self
                     .sentences
                     .as_mut()
-                    .filter(|_| items.is_empty() && !self.literal_context)
+                    .filter(|_| !self.literal_context && (items.is_empty() || short_page))
                     .map(|s| s.combine(&raw, &mut best, expanded))
                     .unwrap_or_default();
                 if items.is_empty() && self.prefs.semantic {
@@ -839,22 +843,52 @@ impl Composer {
                 self.choices.push(item);
             }
         }
-        if !adapted && !self.custom(&lower) {
+        if !adapted
+            && self.prose
+            && !self.transient
+            && !self.literal_context
+            && self.fixed.is_none()
+            && !self.has_prefix()
+            && !self.personalized
+            && !self.forgotten
+            && !self.custom(&lower)
+        {
             self.suggest(displaced, allow_completion, review);
+            self.suggest_initials();
+        }
+    }
+
+    fn suggest_initials(&mut self) {
+        let keys = &self.keys;
+        if !(3..=6).contains(&keys.len())
+            || !keys.bytes().all(|b| b"bpmfdtnlgkhjqxrzcsyw".contains(&b))
+            || self.replacing
+            || self.original_view
+            || self.prefs.mixed && mixed::english(keys)
+            || self
+                .choices
+                .iter()
+                .take(PAGE)
+                .any(|c| c.shared || !c.contextual.is_empty() || !c.corrected.is_empty())
+            || self.choices.get(PAGE - 1).is_some_and(|c| c.text == *keys)
+        {
+            return;
+        }
+        let Some(word) = self.sentences.as_mut().and_then(|s| s.initials(keys)) else {
+            return;
+        };
+        if han(&word) && !self.choices.iter().any(|c| c.text == word) {
+            self.choices.insert(
+                (PAGE - 1).min(self.choices.len()),
+                Choice {
+                    alternate_split: true,
+                    ..Choice::new(word, Mode::Full)
+                },
+            );
         }
     }
 
     fn suggest(&mut self, displaced: Option<Choice>, allow_completion: bool, review: bool) {
-        if !self.prose
-            || self.transient
-            || self.literal_context
-            || self.fixed.is_some()
-            || self.has_prefix()
-            || self.personalized
-            || self.forgotten
-        {
-            return;
-        }
         let first = &self.choices[0];
         if !first.corrected.is_empty() {
             return;

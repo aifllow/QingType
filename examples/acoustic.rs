@@ -4,6 +4,8 @@ use std::time::Instant;
 
 #[path = "acoustic/joint.rs"]
 mod joint;
+#[path = "acoustic/local.rs"]
+mod local;
 
 const TEMPERATURE: f64 = 1.05;
 const BEAM: usize = 48;
@@ -135,6 +137,11 @@ fn input(line: &str, size: usize) -> Result<(String, Vec<Frame>), String> {
     if key.trim().is_empty() || frames.is_empty() || frames.len() > u32::MAX as usize {
         return Err("语句编号或帧数无效".into());
     }
+    validate(&frames, size)?;
+    Ok((key, frames))
+}
+
+fn validate(frames: &[Frame], size: usize) -> Result<(), String> {
     for (i, frame) in frames.iter().enumerate() {
         if frame.first().is_none_or(|x| x.1 != 0.) || frame.windows(2).any(|x| x[0].1 < x[1].1) {
             return Err(format!("第 {} 帧需要从零开始降序排列的相对分数", i + 1));
@@ -148,7 +155,7 @@ fn input(line: &str, size: usize) -> Result<(String, Vec<Frame>), String> {
             }
         }
     }
-    Ok((key, frames))
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -181,8 +188,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             flag == "--pool",
         );
     }
+    if let [path, flag] = args.as_slice()
+        && flag == "--local"
+    {
+        return local::run(&vocabulary(&std::fs::read_to_string(path)?)?);
+    }
     let [path] = args.as_slice() else {
-        return Err("用法  acoustic tokens.txt < frames.ctc 或 acoustic [--agree|--align|--cascade] words.path frames.path [learned.path] < text.jsonl".into());
+        return Err("用法  acoustic tokens.txt [--local] < frames.ctc 或 acoustic [--agree|--align|--cascade] words.path frames.path [learned.path] < text.jsonl".into());
     };
     let labels = vocabulary(&std::fs::read_to_string(path)?)?;
     let mut output = io::BufWriter::new(io::stdout().lock());

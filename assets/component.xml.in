@@ -3,7 +3,7 @@
   <name>org.freedesktop.IBus.Qingyan</name>
   <description>轻言 · QingType</description>
   <exec>"@ROOT@/qingyan" engine</exec>
-  <version>1.20.0</version>
+  <version>1.21.0</version>
   <author>QingType contributors</author>
   <license>GPL-3.0-or-later</license>
   <homepage>https://github.com/aifllow/QingType</homepage>
@@ -12,7 +12,7 @@
     <engine>
       <name>qingyan</name>
       <longname>轻言 · QingType</longname>
-      <version>1.20.0</version>
+      <version>1.21.0</version>
       <language>zh_CN</language>
       <description>小鹤双拼、全拼与本机实时听写</description>
       <icon>@ROOT@/icon.svg</icon>

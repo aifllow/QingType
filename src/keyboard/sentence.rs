@@ -222,7 +222,7 @@ impl Review {
 }
 
 impl Sentences {
-    pub fn prepare(&mut self, keys: &str, mode: Mode, hint: &str) {
+    pub(super) fn prepare(&mut self, keys: &str, mode: Mode, hint: &str) {
         match hint.split_whitespace().take(WINDOW + 1).count() {
             4..=WINDOW if mode == Mode::Full && !keys.is_empty() => self.prefetch(keys),
             4.. => self.prefetch(&window(hint)),
@@ -230,7 +230,7 @@ impl Sentences {
         }
     }
 
-    pub fn extend(
+    pub(super) fn extend(
         &mut self,
         raw: &str,
         hint: &str,
@@ -362,7 +362,7 @@ impl Sentences {
         }
     }
 
-    pub fn combine(&mut self, raw: &str, r: &mut Reading, neural: bool) -> Review {
+    pub(super) fn combine(&mut self, raw: &str, r: &mut Reading, neural: bool) -> Review {
         let n = r.hint.split_whitespace().count();
         if !(4..=12).contains(&n) || r.choices[0].text.chars().count() != n {
             return Review::default();

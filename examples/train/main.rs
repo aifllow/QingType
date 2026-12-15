@@ -6,9 +6,7 @@ mod packed;
 mod prepare;
 mod sequence;
 mod student;
-use qingyan::convert;
-#[path = "../../src/keyboard/ime.rs"]
-mod ime;
+use qingyan::{convert, keyboard::ime};
 use std::{
     env, fs,
     io::{self, Read, Write},

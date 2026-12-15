@@ -346,6 +346,33 @@ impl Composer {
         self.context.submitted = Some(Instant::now());
     }
 
+    pub(crate) fn word_edge(&mut self, last: bool) -> Option<String> {
+        let item = self.choices.get(self.pos)?;
+        if self.keys.is_empty()
+            || self.has_prefix()
+            || self.transient
+            || !self.prose
+            || self.literal_context
+            || self.replacing
+            || self.original_view
+            || !han(&item.text)
+            || !(2..=4).contains(&item.text.chars().count())
+        {
+            return None;
+        }
+        let keys = self.keys.to_ascii_lowercase();
+        if self.decoder.consumed(&keys, item.mode, item.span)? != keys.len() {
+            return None;
+        }
+        let mut chars = item.text.chars();
+        let ch = if last {
+            chars.next_back()
+        } else {
+            chars.next()
+        }?;
+        Some(self.presentation(&Choice::new(ch.into(), item.mode)))
+    }
+
     pub fn select(&mut self, pos: usize) -> Option<String> {
         let item = self.choices.get(pos)?.clone();
         let used = self

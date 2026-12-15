@@ -108,13 +108,21 @@ impl Engine {
         self.composer.edit(ch.encode_utf8(&mut [0; 4]));
         self.redraw();
     }
-    fn shortcut(&mut self, key: u32, mods: u32) -> bool {
+    fn shortcut(&mut self, key: u32, code: u32, mods: u32) -> bool {
         if self.composer.transient
             && ((mods == CTRL && matches!(key, 97 | 101 | 107 | 108))
                 || (mods == ALT && key == 100))
         {
             self.reset();
             return false;
+        }
+        if mods == ALT
+            && matches!(key, 91 | 93)
+            && let Some(text) = self.composer.word_edge(key == 93)
+        {
+            self.tracker.consume(key, code);
+            self.commit(text, false, None);
+            return true;
         }
         if mods == CTRL {
             if key == 59 {
@@ -228,7 +236,7 @@ impl Engine {
             }
         }
         if mods & SHORTCUT != 0 {
-            return self.shortcut(key, mods);
+            return self.shortcut(key, code, mods);
         }
         if shift {
             if p.shift && mods == 0 {

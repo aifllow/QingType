@@ -8,6 +8,13 @@ unsafe extern "C" {
     fn sentence_new(nbest: u32) -> *mut c_void;
     fn sentence_clear(ime: *mut c_void);
     fn sentence_free(ime: *mut c_void);
+    fn sentence_initials(
+        ime: *mut c_void,
+        keys: *const u8,
+        len: usize,
+        out: *mut u8,
+        capacity: usize,
+    ) -> usize;
     fn sentence_read(
         ime: *mut c_void,
         keys: *const u8,
@@ -27,6 +34,21 @@ impl Session {
 
     fn clear(&mut self) {
         unsafe { sentence_clear(self.0.as_ptr()) }
+    }
+
+    fn initials(&mut self, keys: &str) -> Option<String> {
+        let mut buf = [0; 18];
+        let n = unsafe {
+            sentence_initials(
+                self.0.as_ptr(),
+                keys.as_ptr(),
+                keys.len(),
+                buf.as_mut_ptr(),
+                buf.len(),
+            )
+        };
+        let word = std::str::from_utf8(buf.get(..n)?).ok()?;
+        (n > 0 && word.chars().count() == keys.len()).then(|| word.into())
     }
 
     fn read(&mut self, keys: &str, buf: &mut [u8; 1024], margin: &mut f32) -> usize {
@@ -52,6 +74,7 @@ impl Drop for Session {
 type Beam = (Box<[u8; 1024]>, usize, f32);
 enum Job {
     Decode(String, SyncSender<Beam>),
+    Initials(String, SyncSender<Option<String>>),
     Clear,
 }
 
@@ -97,19 +120,34 @@ impl Sentences {
                 };
                 let _ = ready.send(());
                 for job in queue {
-                    let Job::Decode(keys, reply) = job else {
-                        session.clear();
-                        continue;
-                    };
-                    let mut buf = Box::new([0; 1024]);
-                    let mut margin = 0.;
-                    let size = session.read(&keys, &mut buf, &mut margin);
-                    let _ = reply.send((buf, size, margin));
+                    match job {
+                        Job::Clear => session.clear(),
+                        Job::Initials(keys, reply) => {
+                            let _ = reply.send(session.initials(&keys));
+                        }
+                        Job::Decode(keys, reply) => {
+                            let mut buf = Box::new([0; 1024]);
+                            let mut margin = 0.;
+                            let size = session.read(&keys, &mut buf, &mut margin);
+                            let _ = reply.send((buf, size, margin));
+                        }
+                    }
                 }
             })
             .ok()?;
         started.recv().ok()?;
         Some(jobs)
+    }
+
+    pub(super) fn initials(&mut self, keys: &str) -> Option<String> {
+        match &mut self.engine {
+            Engine::Local(session) => session.initials(keys),
+            Engine::Worker(jobs) => {
+                let (tx, rx) = sync_channel(1);
+                jobs.try_send(Job::Initials(keys.into(), tx)).ok()?;
+                rx.recv_timeout(std::time::Duration::from_millis(1)).ok()?
+            }
+        }
     }
 
     pub fn clear(&mut self) {
@@ -229,5 +267,26 @@ fn optional_search_skips_a_full_queue() {
     };
     model.prefetch("qingniqueren");
     assert!(model.pending.is_none());
+    assert!(model.initials("hjbj").is_none());
     assert!(matches!(queue.try_recv(), Ok(Job::Clear)));
+}
+
+#[test]
+fn initials_do_not_change_the_sentence_prefix() {
+    let mut model = Sentences::open(4, false).unwrap();
+    let mut buf = [0; 1024];
+    let first = model
+        .decode("jintianxiawu", &mut buf)
+        .next()
+        .unwrap()
+        .0
+        .to_owned();
+    for bad in ["bj", "hjbjxyz", "zzcc", "haj", "中国"] {
+        assert!(model.initials(bad).is_none(), "{bad}");
+    }
+    assert_eq!(model.initials("srkl").as_deref(), Some("生日快乐"));
+    assert_eq!(
+        model.decode("jintianxiawu", &mut buf).next().unwrap().0,
+        first
+    );
 }

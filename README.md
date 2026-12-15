@@ -12,6 +12,8 @@
 
 试试一口气敲完 `woysRustxpddma`，再按空格。用全拼就敲 `woyongRustxiedaima`。大写的 R 留着，Rust 两边的空格也有了。
 
+发一句「生日快乐」，也可以只敲 `srkl`，在候选里找。想单打一个「银」？打出「银行」，选中这个词，按 `Alt + [` 取第一个字。
+
 我做轻言的起因，说来有点好笑，就是懒。我用惯了小鹤双拼，换台电脑，又得选方案、找词库、把常用的术语添一遍。后来想，要是这些事能少做几遍，我就可以把心思放在要写的话上了。
 
 自己用了好一阵，觉得顺手，索性打个包，分享给大家。谢谢开源社区的前辈们铺好的路。如果你也在找一款简单的输入法，轻言恰好能帮上忙，甚幸。
@@ -46,11 +48,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.20.0](https://github.com/aifllow/QingType/releases/download/v1.20.0/qingtype_1.20.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.20.0/qingtype_1.20.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.21.0](https://github.com/aifllow/QingType/releases/download/v1.21.0/qingtype_1.21.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.21.0/qingtype_1.21.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.20.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.20.0_amd64.deb
+   sha256sum -c qingtype_1.21.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.21.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。

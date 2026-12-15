@@ -10,6 +10,8 @@
 
 Try typing **我用 Rust 写代码** without switching keyboards. Enter `woyongRustxiedaima` in full Pinyin or `woysRustxpddma` in Xiaohe Shuangpin. Press Space once. QingType keeps the capital R and adds the spaces around Rust.
 
+Try `srkl` for 生日快乐 (happy birthday). To pick a single character, highlight a short word such as 银行 and press `Alt + [` for 银 or `Alt + ]` for 行.
+
 Under **偏好 → 外观**, pick [Prism](docs/media/prism.webp), [Pulse](docs/media/pulse.webp) or [Orbit](docs/media/orbit.webp). Type in the preview to see it respond. You can adjust light and dark mode separately.
 
 On multicore systems, QingType looks up words and builds full sentences in parallel. If the first choice has a wrong character, look for the complete sentence further down the list. While you keep talking, QingType can review the previous phrase locally. It checks where an English word fell in the recording before filling in a missing sound. On supported NVIDIA systems, it can load the optional editor while you are still speaking. The [benchmarks](docs/verification.md) distinguish shipping features from our [experimental Transformer reranker](docs/training.md).
@@ -20,10 +22,10 @@ Type 我妈妈把我的头发剪得太短了 (Mom cut my hair too short). With t
 
 The package targets **Ubuntu 26.04 x86-64 with GNOME and IBus**. The interface is in Chinese. If you previously ran `./install`, run `./install --detach` from the 1.8 source tree before installing the system package. It keeps your settings and models.
 
-Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.20.0/qingtype_1.20.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.20.0/qingtype_1.20.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
+Download the [Debian package](https://github.com/aifllow/QingType/releases/download/v1.21.0/qingtype_1.21.0_amd64.deb) and [checksum](https://github.com/aifllow/QingType/releases/download/v1.21.0/qingtype_1.21.0_amd64.deb.sha256) into the same directory. Open a terminal there and run
 
 ```sh
-sha256sum -c qingtype_1.20.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.20.0_amd64.deb
+sha256sum -c qingtype_1.21.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.21.0_amd64.deb
 ```
 
 Open **轻言 · QingType**, click **启用轻言** and pick QingType in the top bar. Sign out and back in if it hasn't appeared. The keyboard needs no model downloads.

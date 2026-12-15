@@ -104,6 +104,22 @@ fn exercise() {
             "AbCd"
         ]
     );
+    for (bracket, expected) in [(91, "你"), (93, "好")] {
+        for ch in "nihao".chars() {
+            assert!(key(ch as u32));
+        }
+        let before = commits.borrow().len();
+        let press = |state| unsafe {
+            ibus_input_context_process_key_event(ic.as_ptr(), bracket, 0, state) != 0
+        };
+        assert!(press(8));
+        assert!(press(8));
+        assert!(press(1 << 30));
+        assert!(!press(8));
+        press(1 << 30);
+        pump(60);
+        assert_eq!(&commits.borrow()[before..], &[expected]);
+    }
     field(5, 0);
     for ch in "baidu.".chars() {
         assert!(key(ch as u32))
