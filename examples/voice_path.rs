@@ -1,3 +1,9 @@
+#[path = "voice_path/choice.rs"]
+mod choice;
+#[path = "voice_path/draft.rs"]
+mod draft;
+#[path = "voice_path/pairs.rs"]
+mod pairs;
 #[path = "voice_path/risk.rs"]
 mod risk;
 use serde::Deserialize;
@@ -163,12 +169,13 @@ impl Encoder {
     fn encode(
         &self,
         x: &[Row],
+        queries: impl Iterator<Item = usize>,
         keys: impl ExactSizeIterator<Item = usize> + Clone,
         relation: impl Fn(usize, usize) -> usize,
     ) -> Vec<Row> {
         let mut logits = vec![0.; keys.len()];
         let qkv: Vec<[f32; WIDTH * 3]> = x.iter().map(|z| self.qkv.apply(z)).collect();
-        (0..x.len())
+        queries
             .map(|i| {
                 let mut context = [0.; WIDTH];
                 for (head, bias) in self.time.iter().enumerate() {
@@ -207,7 +214,7 @@ impl Acoustic {
             .iter()
             .map(|f| self.frames.project::<CHANNELS>(f).map(silu))
             .collect();
-        let hidden = self.frames.encode(&x, 0..x.len(), |i, j| {
+        let hidden = self.frames.encode(&x, 0..x.len(), 0..x.len(), |i, j| {
             (if i > j { 14 } else { 18 }) + distance(i.abs_diff(j) as u32)
         });
         for (word, arc) in words.iter_mut().zip(arcs) {
@@ -232,6 +239,17 @@ impl Model {
     }
 
     fn scores(&self, arcs: &[Arc], frames: &[Vec<f32>], sparse: bool) -> Vec<f32> {
+        let keys = attention_keys(arcs, sparse);
+        self.batch(arcs, frames, 0..arcs.len(), keys.into_iter())
+    }
+
+    fn batch(
+        &self,
+        arcs: &[Arc],
+        frames: &[Vec<f32>],
+        queries: impl Iterator<Item = usize>,
+        keys: impl ExactSizeIterator<Item = usize> + Clone,
+    ) -> Vec<f32> {
         let mut words: Vec<_> = arcs
             .iter()
             .map(|a| self.words.project::<FEATURES>(&a.3))
@@ -242,11 +260,8 @@ impl Model {
         for w in &mut words {
             *w = w.map(silu);
         }
-        let keys = attention_keys(arcs, sparse);
         self.words
-            .encode(&words, keys.iter().copied(), |i, j| {
-                arcs[i].relation(&arcs[j])
-            })
+            .encode(&words, queries, keys, |i, j| arcs[i].relation(&arcs[j]))
             .iter()
             .map(|z| sigmoid(self.readout.apply::<1>(z)[0]))
             .collect()
@@ -295,17 +310,21 @@ fn shortlist(arcs: &[Arc], scores: &[f32], ratio: f32) -> Vec<usize> {
         .collect()
 }
 
+fn candidates(gate: &Model, arcs: &[Arc], ratio: f32) -> Result<Vec<usize>, &'static str> {
+    let prior = gate.scores(arcs, &[], true);
+    if !finite(&prior) {
+        return Err("无效初筛分数");
+    }
+    Ok(shortlist(arcs, &prior, ratio))
+}
+
 fn route(
     gate: &Model,
     joint: &Model,
     arcs: &[Arc],
     frames: &[Vec<f32>],
 ) -> Result<Vec<f32>, &'static str> {
-    let prior = gate.scores(arcs, &[], true);
-    if !finite(&prior) {
-        return Err("无效初筛分数");
-    }
-    let keep = shortlist(arcs, &prior, 0.10);
+    let keep = candidates(gate, arcs, 0.10)?;
     let reduced: Vec<_> = keep.iter().map(|&i| arcs[i].clone()).collect();
     let mut scores = vec![0.; arcs.len()];
     for (i, p) in keep.into_iter().zip(joint.scores(&reduced, frames, false)) {
@@ -315,8 +334,11 @@ fn route(
 }
 
 fn aligned(id: &str, arcs: &[Arc], frame_id: &str, frames: &[Vec<f32>]) -> bool {
-    id == frame_id
-        && (1..=MAX_FRAMES).contains(&frames.len())
+    id == frame_id && valid_frames(arcs, frames)
+}
+
+fn valid_frames(arcs: &[Arc], frames: &[Vec<f32>]) -> bool {
+    (1..=MAX_FRAMES).contains(&frames.len())
         && arcs.iter().all(|a| (a.2 as usize) < frames.len())
         && frames
             .iter()
@@ -598,8 +620,28 @@ fn coverage(path: &str) -> Result<(), Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let name = args.next().ok_or(
-        "用法  voice_path model.json cost [--joint|--dynamic|--posterior|--lattice N|--screen|--early|--route gate.json] [frames.jsonl] < arcs.jsonl",
+        "用法  voice_path --stream|--stream-local gate.json joint.json < chunks\n      voice_path --pairs gate.json joint.json graph frames < pool\n      voice_path --matrix drafts links.json < pairs\n      voice_path --choose drafts rank.json < pairs\n      voice_path --align|--nbest|--sentences|--consensus|--local drafts < pairs\n      voice_path --features drafts < pairs\n      voice_path --finish drafts judge.json < pairs\n      voice_path model.json cost [--joint|--dynamic|--posterior|--lattice N|--screen|--early|--route gate.json] [frames.jsonl] < arcs.jsonl",
     )?;
+    if matches!(
+        name.as_str(),
+        "--sentences"
+            | "--consensus"
+            | "--local"
+            | "--matrix"
+            | "--choose"
+            | "--align"
+            | "--nbest"
+            | "--finish"
+            | "--features"
+    ) {
+        return draft::run(&name, args);
+    }
+    if matches!(name.as_str(), "--stream" | "--stream-local") {
+        return pairs::stream(name == "--stream-local", args);
+    }
+    if name == "--pairs" {
+        return pairs::run(args);
+    }
     if name == "--coverage" {
         let refs = args.next().ok_or("缺少参考词文件")?;
         if args.next().is_some() {
@@ -729,7 +771,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn arc(w: &str, a: u32, b: u32) -> Arc {
+    pub(super) fn arc(w: &str, a: u32, b: u32) -> Arc {
         Arc(w.into(), a, b, vec![0.; FEATURES])
     }
 

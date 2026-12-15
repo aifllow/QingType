@@ -1,4 +1,7 @@
-use super::{RATE, decode::decode};
+use super::{
+    RATE,
+    decode::{decode, padded},
+};
 use crate::text::terms;
 use sherpa_onnx::OfflineRecognizer;
 use std::{
@@ -14,9 +17,9 @@ const RADIUS: usize = RATE * 2;
 pub(super) const PAD: usize = RATE * 16 / 100;
 
 // Even a discarded preview holds its slot until inference finishes.
-pub(super) fn speculate<'s, T: Send + 's>(
+fn speculate<'s, T: Send + 's, F: FnOnce() -> T + Send + 's>(
     scope: &'s thread::Scope<'s, '_>,
-    task: impl FnOnce() -> T + Send + 's,
+    prepare: impl FnOnce() -> F,
 ) -> Option<thread::ScopedJoinHandle<'s, T>> {
     static BUSY: AtomicBool = AtomicBool::new(false);
     struct Slot;
@@ -29,12 +32,26 @@ pub(super) fn speculate<'s, T: Send + 's>(
         return None;
     }
     let slot = Slot;
+    let task = prepare();
     thread::Builder::new()
         .spawn_scoped(scope, move || {
             let _slot = slot;
             task()
         })
         .ok()
+}
+
+pub(super) fn prefetch<'s>(
+    scope: &'s thread::Scope<'s, '_>,
+    asr: &Arc<OfflineRecognizer>,
+    samples: &[f32],
+    pad: usize,
+) -> Option<thread::ScopedJoinHandle<'s, Option<String>>> {
+    speculate(scope, || {
+        let audio = padded(samples, pad);
+        let asr = asr.clone();
+        move || decode(&asr, &audio).map(|r| r.text)
+    })
 }
 
 #[derive(Default)]
@@ -75,12 +92,8 @@ impl<'s> Clip<'s> {
         if center + RADIUS > audio.len() {
             return;
         }
-        let window = audio[bounds(center, audio.len())].to_vec();
-        let asr = asr.clone();
-        self.job = speculate(scope, move || {
-            decode(&asr, &window, Some(PAD)).map(|r| r.text)
-        })
-        .map(|job| (center, job));
+        let window = &audio[bounds(center, audio.len())];
+        self.job = prefetch(scope, asr, window, PAD).map(|job| (center, job));
     }
 
     pub fn read(
@@ -122,11 +135,11 @@ mod tests {
     fn discarded_work_holds_the_only_speculative_slot() {
         thread::scope(|scope| {
             let (tx, rx) = std::sync::mpsc::channel();
-            let job = speculate(scope, move || rx.recv().unwrap()).unwrap();
-            assert!(speculate(scope, || ()).is_none());
+            let job = speculate(scope, || move || rx.recv().unwrap()).unwrap();
+            assert!(speculate(scope, || -> fn() { panic!("busy slot") }).is_none());
             tx.send(()).unwrap();
             job.join().unwrap();
-            speculate(scope, || ()).unwrap().join().unwrap();
+            speculate(scope, || || ()).unwrap().join().unwrap();
         });
     }
 

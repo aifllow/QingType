@@ -1,4 +1,10 @@
-use super::{RATE, Segment, decode::decode, guard, punctuation, timeline};
+use super::{
+    RATE, Segment,
+    decode::{decode, padded},
+    guard,
+    overlap::PAD,
+    punctuation, timeline,
+};
 use crate::convert::simplified;
 use crate::text::{
     head, lexicon, rx as re, tail,
@@ -264,15 +270,16 @@ pub(super) struct Heard {
 }
 
 pub(super) fn listen(model: &OfflineRecognizer, samples: &[f32], parallel: bool) -> Option<Heard> {
+    let audio = padded(samples, RATE);
     std::thread::scope(|scope| {
         let job = if parallel {
             std::thread::Builder::new()
-                .spawn_scoped(scope, || decode(model, samples, Some(super::overlap::PAD)))
+                .spawn_scoped(scope, || decode(model, &audio[RATE - PAD..]))
                 .ok()
         } else {
             None
         };
-        let first = decode(model, samples, Some(RATE))?;
+        let first = decode(model, &audio)?;
         let early = job.and_then(|j| j.join().ok().flatten());
         Some(Heard { first, early })
     })
@@ -286,7 +293,7 @@ pub(super) fn correct(
     Heard { first, early }: Heard,
     clip: super::overlap::Clip,
 ) -> Option<Segment> {
-    let alternate = |audio: &[f32]| decode(model, audio, Some(super::overlap::PAD));
+    let alternate = |audio: &[f32]| decode(model, &padded(audio, PAD));
     let crop = |audio: &[f32]| alternate(audio).map(|r| r.text).unwrap_or_default();
     let mixed = live.bytes().any(|b| b.is_ascii_alphabetic());
     let raw = first.text;
@@ -322,7 +329,7 @@ pub(super) fn correct(
             && let Some(alt) = timeline::Track::new(
                 &other.tokens,
                 other.timestamps.as_deref().unwrap_or(&[]),
-                -(super::overlap::PAD as f32 / RATE as f32),
+                -(PAD as f32 / RATE as f32),
             )
         {
             timeline = vec![main, alt];

@@ -46,11 +46,11 @@
 
 目前提供 **Ubuntu 26.04 x86-64** 安装包，桌面环境为 GNOME，输入框架为 IBus。用过 `./install` 的朋友，请先看[迁移说明](docs/build.md#迁移与卸载)。
 
-1. 下载 [轻言 1.19.0](https://github.com/aifllow/QingType/releases/download/v1.19.0/qingtype_1.19.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.19.0/qingtype_1.19.0_amd64.deb.sha256)，放在同一个目录。
+1. 下载 [轻言 1.20.0](https://github.com/aifllow/QingType/releases/download/v1.20.0/qingtype_1.20.0_amd64.deb) 和 [SHA-256 校验文件](https://github.com/aifllow/QingType/releases/download/v1.20.0/qingtype_1.20.0_amd64.deb.sha256)，放在同一个目录。
 2. 在这个目录打开终端，校验通过后安装。
 
    ```sh
-   sha256sum -c qingtype_1.19.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.19.0_amd64.deb
+   sha256sum -c qingtype_1.20.0_amd64.deb.sha256 && sudo apt install ./qingtype_1.20.0_amd64.deb
    ```
 
 3. 打开「轻言 · QingType」，点「启用轻言」。桌面顶栏还没出现轻言时，先按窗口提示操作。
@@ -68,6 +68,8 @@
 把光标放进输入框，按住 F8 说话，松手看预览。按空格送进输入框，按 Esc 放弃。装了「文字整理」后，可以按 Tab 对照原话。
 
 说到「把代码推到 GitHub，明天再看」，不用在英文前后刻意停顿。你接着说，轻言在本机复听上一句。遇到没听清的英文，它会对照几种听法，先核实是不是同一段声音。要是听对了 GitHub，整理时却写成了 Git Hab，轻言还会尝试把拼法换回来，留下改好的标点。
+
+同一句话里，正文和代码可以保留不同的写法。把个人词条设为 NeoDesk，再试试「用 neodesk 打开 `neodesk`」。前一个会写成 NeoDesk，反引号里的照原样留着。
 
 [看悬浮条演示](https://aifllow.github.io/QingType/strip.mp4)　·　[听写和确认](docs/guide.md#听写和确认)
 

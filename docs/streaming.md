@@ -158,3 +158,66 @@ target/release/examples/voice_path joint.json 0.20 --route gate.json frames.json
 历史组多出的英文也从 207 增至 213。373 段的选路中位耗时从 2.41 降至 1.11 毫秒，包含矩阵布局优化，不含声学编码、建图和成稿。速度收益未抵消误选风险，实验仍与安装版分开。
 
 相关研究可读 [Lattention](https://arxiv.org/abs/2111.10157) 和 [Pruned RNN-T](https://arxiv.org/abs/2206.13236)。
+
+## 一个起点，两个读法
+
+[选路实验](../examples/voice_path/pairs.rs)沿用原图的注意力上下文，对初筛留下的最多 112 条英文词弧重新打分。每个起始帧最多留两个读法，汉字和数字全部保留。重合词弧按原图打分，输出仍携带候选池特征。[成稿实验](../examples/voice_path/draft.rs)把这个结果和原稿按顺序对齐。一个原稿词只能支持一次，英文不能覆盖汉字、数字及其相邻帧。
+
+```sh
+cargo test --release --locked --example voice_path
+cargo build --release --locked --example voice_path
+v=target/release/examples/voice_path
+"$v" --pairs gate.json joint.json graph.jsonl frames.jsonl < pool.jsonl > pairs.jsonl
+"$v" --align draft.jsonl < pairs.jsonl
+"$v" --nbest draft.jsonl < pairs.jsonl
+"$v" --features draft.jsonl < pairs.jsonl
+"$v" --finish draft.jsonl judge.json < pairs.jsonl
+```
+
+每份文件按相同顺序逐行提供编号和内容。原稿每行是 `[编号, 识别文本]`，双候选图每条词弧是 `[词, 起始帧, 结束帧, 分数, 特征]`。后两条命令需要系统英文词表 `/usr/share/dict/american-english`。实验权重和语音不随项目分发。
+
+`--align` 输出一条完整路径，`--nbest` 按英文词序去重后最多输出 32 条，供离线分析。`--features` 提取局部修改建议，`--finish` 衡量补对、误加和损坏原文的风险。成稿只允许纠正拼写接近的英文残片。
+
+在 ASCEND 历史组的 373 段回放中，自动选路命中 749/952 个英文词。对照答案挑选前 32 条路径，最多命中 813 个，放宽到全图可命中 820 个。保留原稿并谨慎写回后，实际命中 624 个，1.19.0 命中 609 个。历史组只有两位说话人，另一个验证组的成稿命中仍为 614/851。实验没有接入日常听写。
+
+## 从选路到成稿
+
+[整句选路](../examples/voice_path/choice.rs)把同一句的最多 32 条路径放在一起比较。每条路径用 70 个特征描述时间、读音、拼写和前后文。相同的英文词出现两次，需要各自的声学证据。
+
+```sh
+"$v" --matrix draft.jsonl links.json < pairs.jsonl
+"$v" --choose draft.jsonl rank.json < pairs.jsonl
+"$v" --sentences draft.jsonl < pairs.jsonl
+```
+
+`--matrix` 读取英文词与上下文的关联表，输出路径与特征。`--choose` 读取带关联表的第二版排序模型（`schema = 2`），返回英文词序和从零开始的路径编号。`--sentences` 单独生成整句备选，每项包含文本、路径分数和词弧编号。原稿由调用方保留。
+
+在 [CS-Dialogue](https://huggingface.co/datasets/BAAI/CS-Dialogue) 的 36 位说话人、277 段录音中，1.19.0 命中 435/597 个英文词。合并到原稿后命中 446 个，去掉重排得到相同文本。对照答案逐句挑选，32 条英文路径最多命中 510 个，保护未对齐汉字后，重建整句并允许保留原稿最多命中 481 个。两项上限都不能当作实际召回率。语料仅用于本地非商业评测，实验模型未接入听写。
+
+## 说话时选路
+
+`--stream` 每次接收一段新增隐层和当前的候选图。它把新增帧接到句尾，更新整句注意力，给候选打分，再按起始帧保留两个英文读法。每次返回一份临时成稿，只有末段可以上屏。
+
+```sh
+"$v" --stream gate.json joint.json < chunks.jsonl
+"$v" --consensus draft.jsonl < pairs.jsonl
+```
+
+输入每行是一个对象。`id` 标识一句话，`offset` 是此前已提交的帧数，`frames` 只含新增的 512 维隐层。`pool`、`graph` 和 `text` 分别是截至当前的完整候选池、上下文图和原稿。`last` 表示句末。输出为 `[编号, 累计帧数, 是否末段, 文本]`。一个进程按顺序处理多句，同一句最多 384 帧。两条命令均读取系统英文词表。
+
+`--consensus` 可单独复核写回结果。首选路径给出改动，其他路径按分数为同一时间段的同一读音提供支持。它只修复已有的小写英文残片，保留已有的词典词和大小写标识。与数字或否定词相邻时跳过，不改汉字。这也意味着原稿完全漏掉的英文无法靠这一步补回。
+
+训练时用语音教师的帧间相似度和转写指导声学编码器，用语义教师对原稿和备选的分差调整局部词弧的训练权重。与人工标注冲突的词弧不接受教师的额外监督。推理只加载学生权重。
+
+另取 27 位说话人的 136 段录音盲测。原稿命中 241/315 个英文词，联合训练后成稿命中 243 个。同样继续训练但去掉两种新监督，仍命中 243 个。两份成稿完全相同。此接口用于研究回放，未接入安装版。
+
+## 哪一处值得改
+
+```sh
+"$v" --local draft.jsonl < pairs.jsonl
+"$v" --stream-local gate.json joint.json < chunks.jsonl
+```
+
+两条命令分别复核整句和流式前缀。参考[按时间重叠估计词错误风险](https://www.isca-archive.org/interspeech_2009/hoffmeister09b_interspeech.pdf)，对最多 32 条路径逐条对齐。只有原稿位置、替换词都相同且有共同声学帧，才合并支持同一处修改的分数。误改的代价按漏改的两倍估算。支持权重超过三分之二，才允许修复一到两个小写残片。路径权重来自分数差的指数归一化，未经概率校准。
+
+在[新一组 139 段录音](verification.md)里，只取英文首选能命中 268/309 个词。它找回 31 个，也丢掉 7 个，还给一段纯中文加了英文。保留原稿并按局部风险修改，命中 246 个。只改首选路径里有充分支持的单个残片，命中 247 个。两种成稿各自与去掉教师监督的对照相同。本次没有证据表明双教师训练改善了实际成稿，两种方法都只供研究。

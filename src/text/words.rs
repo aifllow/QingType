@@ -169,6 +169,8 @@ pub(super) fn apply(text: &str, p: &Settings, manual: &Pairs, before: &str, afte
     let mut out = String::new();
     let mut offset = 0;
     let lowered = text.to_ascii_lowercase();
+    let before = tail(before, 48);
+    let context = format!("{before}{text}{}", head(after, 20));
     for (i, _) in text.char_indices() {
         if i < offset {
             continue;
@@ -184,21 +186,22 @@ pub(super) fn apply(text: &str, p: &Settings, manual: &Pairs, before: &str, afte
         let source = &text[i..end];
         out.push_str(&text[offset..i]);
         offset = end;
-        let Some(name) = target else {
+        let Some(name) = target.filter(|name| *name != source) else {
             out.push_str(source);
             continue;
         };
-        let left = format!("{}{}", tail(before, 2), tail(&text[..i], 2));
-        let right = format!("{}{}", head(&text[end..], 3), head(after, 3));
+        let left = &context[..before.len() + i];
+        let right = head(&context[before.len() + end..], 20);
         let short = source.chars().count() == 2;
         let follows =
             rx!(r"^(?:输入法|应用|软件|系统|版本|项目|公司|团队|同学|老师|先生|女士|[的说里中])")
-                .is_match(&right);
+                .is_match(right);
         let leads =
             rx!(r"(?:打开|安装|运行|下载|测试|试试|启动|更新|联系|告诉|[用给叫和跟在对向让把的])$")
-                .is_match(&left);
-        let blocked = rx!(r"[A-Za-z0-9_@#./\\~+%&$=:\-]$").is_match(&left)
-            || rx!(r"^(?:[A-Za-z0-9_@#/\\~+%&$=:\-]|\.[A-Za-z0-9_])").is_match(&right)
+                .is_match(left);
+        let blocked = rx!(r"[A-Za-z0-9_@#./\\~+%&$=:\-]$").is_match(left)
+            || rx!(r"^(?:[A-Za-z0-9_@#/\\~+%&$=:\-]|\.[A-Za-z0-9_])").is_match(right)
+            || super::terms::literal_parts(left, right)
             || short
                 && (name.eq_ignore_ascii_case(source)
                     || right.starts_with(han)
@@ -221,4 +224,38 @@ fn aliases() {
     }
     assert!(validate("nd", "NeoDesk", "尼欧桌面").is_ok());
     assert!(validate("nd", "NeoDesk", "不同意").is_err());
+}
+
+#[test]
+fn personal_names_respect_literal_spans() {
+    let mut p = Settings::default();
+    p.glossary.insert(
+        "nd".into(),
+        crate::config::Entry {
+            name: "NeoDesk".into(),
+            alias: "NioDesk".into(),
+        },
+    );
+    let manual = Pairs::from([("Pythn".into(), "Python".into())]);
+    let fix = |s, left, right| apply(s, &p, &manual, left, right);
+    let heard = "用 niodesk 打开 `neodesk`，把「Pythn 脚本」发到 neodesk。";
+    let wanted = "用 NeoDesk 打开 `neodesk`，把「Pythn 脚本」发到 NeoDesk。";
+    assert_eq!(fix(heard, "", ""), wanted);
+    assert_eq!(fix(wanted, "", ""), wanted);
+    assert_eq!(fix("Pythn 脚本", "", ""), "Python 脚本");
+    for (heard, left, right) in [
+        ("neodesk", "仓库名为 ", ""),
+        ("NioDesk", "", " 这个词不要改"),
+        ("Pythn", "变量名是 ", ""),
+        ("NioDesk", "「原文 ", " 保留」"),
+        ("账号是 neodesk", "", ""),
+        ("请不要把 NioDesk 识别成 neodesk", "", ""),
+        ("请保留 NioDesk", "", ""),
+        ("请不要改 NioDesk", "", ""),
+        ("请原样写 NioDesk", "", ""),
+        ("别改 NioDesk", "", ""),
+        ("原文是 NioDesk", "", ""),
+    ] {
+        assert_eq!(fix(heard, left, right), heard);
+    }
 }

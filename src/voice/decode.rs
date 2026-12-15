@@ -67,24 +67,17 @@ fn offline(name: &str, hints: String, threads: i32) -> Option<Offline> {
     Offline::create(&cfg)
 }
 
-pub(super) fn decode(
-    model: &Offline,
-    samples: &[f32],
-    pad: Option<usize>,
-) -> Option<OfflineRecognizerResult> {
+pub(super) fn padded(samples: &[f32], pad: usize) -> Vec<f32> {
+    let mut audio = Vec::with_capacity(pad + samples.len() + RATE);
+    audio.extend_from_slice(&SILENCE[..pad]);
+    audio.extend_from_slice(samples);
+    audio.extend_from_slice(&SILENCE);
+    audio
+}
+
+pub(super) fn decode(model: &Offline, samples: &[f32]) -> Option<OfflineRecognizerResult> {
     let stream = model.create_stream();
-    let padded;
-    let data = if let Some(pad) = pad {
-        let mut combined = Vec::with_capacity(pad + samples.len() + RATE);
-        combined.extend_from_slice(&SILENCE[..pad]);
-        combined.extend_from_slice(samples);
-        combined.extend_from_slice(&SILENCE);
-        padded = combined;
-        &padded[..]
-    } else {
-        samples
-    };
-    stream.accept_waveform(RATE as i32, data);
+    stream.accept_waveform(RATE as i32, samples);
     model.decode(&stream);
     let mut out = stream.get_result()?;
     out.text = evidence::strip(&out.text);
@@ -140,7 +133,7 @@ impl Review {
                 return;
             };
             for job in tasks {
-                if let Some(second) = decode(&asr, &job.audio, None) {
+                if let Some(second) = decode(&asr, &job.audio) {
                     let _ = results.send((job.id, second.text));
                 }
             }
@@ -288,12 +281,9 @@ impl<'s> Phrase<'s> {
         }
         if let Preview::Due(next) = self.preview
             && now >= next
-            && let Some(asr) = offline.cloned()
+            && let Some(asr) = offline
         {
-            let audio = self.audio.clone();
-            self.preview = match overlap::speculate(scope, move || {
-                decode(&asr, &audio, Some(0)).map(|r| r.text)
-            }) {
+            self.preview = match overlap::prefetch(scope, asr, &self.audio, 0) {
                 Some(job) => Preview::Checking(now, job),
                 None => Preview::Due(now + 4 * FRAME),
             };
@@ -626,6 +616,20 @@ fn run<'s>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_audio_preserves_both_silence_offsets() {
+        for samples in [&[][..], &[-1., -0., 0.25, 1.][..]] {
+            let full = padded(samples, RATE);
+            for pad in [0, overlap::PAD, RATE] {
+                let view = &full[RATE - pad..];
+                assert_eq!(view, padded(samples, pad));
+                assert_eq!(&view[..pad], &SILENCE[..pad]);
+                assert_eq!(&view[pad..pad + samples.len()], samples);
+                assert_eq!(&view[pad + samples.len()..], &SILENCE);
+            }
+        }
+    }
+
     #[test]
     fn the_first_preview_does_not_wait_for_a_replacement() {
         let mut p = Phrase {

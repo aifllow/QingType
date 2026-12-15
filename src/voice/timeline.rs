@@ -64,6 +64,37 @@ impl Track {
     }
 }
 
+// Both decoders must agree on the letters and on the time occupied by the pair.
+fn space(raw: &str, word: &Stamp, alt: &Track, live: &Track, reserved: &[&str]) -> Option<usize> {
+    let split = raw.find(|c: char| c.is_ascii_uppercase())?;
+    let (left, right) = raw.split_at(split);
+    if !left.bytes().all(|c| c.is_ascii_lowercase())
+        || !right.bytes().all(|c| c.is_ascii_uppercase())
+        || !(right == "I" && terms::ENGLISH.words.contains(left)
+            || (2..=5).contains(&right.len()) && matches!(left, "the" | "an" | "a"))
+        || word.2.saturating_sub(word.1) < 120
+        || terms::established(&word.0)
+        || terms::ENGLISH.acronyms.contains(&word.0)
+        || lexicon::current().canonical(&word.0).is_some()
+        || [raw, left, right]
+            .iter()
+            .any(|s| terms::custom(s, reserved))
+    {
+        return None;
+    }
+    let confirms = |track: &Track, lag, tolerance| {
+        let mut pairs = track.0.windows(2).filter(|p| {
+            p[0].1.abs_diff(word.1.saturating_add(lag)) <= tolerance
+                && p[1].2.abs_diff(word.2.saturating_add(lag)) <= tolerance
+                && p[1].1.saturating_sub(p[0].2) >= 100
+                && p[0].0 == left
+                && p[1].0.eq_ignore_ascii_case(right)
+        });
+        pairs.next().is_some() && pairs.next().is_none()
+    };
+    (confirms(alt, 0, 60) || confirms(live, 300, 140)).then_some(split)
+}
+
 fn han(s: &Stamp) -> bool {
     rx!(r"^\p{Han}$").is_match(&s.0)
 }
@@ -268,6 +299,15 @@ pub(super) fn restore(text: &mut String, tracks: &[Track], reserved: &[&str]) {
             }
         }
         let raw = m.as_str();
+        if let Some(split) = space(raw, word, alt, live, reserved)
+            && !terms::literal(text, *m)
+            && terms::english()
+                .find_at(text, m.start())
+                .is_some_and(|t| t.range() == m.range())
+        {
+            text.insert(m.start() + split, ' ');
+            return;
+        }
         if !(4..=24).contains(&m.len())
             || !raw.bytes().all(|b| b.is_ascii_alphabetic())
             || !raw[1..].bytes().all(|b| b.is_ascii_lowercase())
@@ -310,6 +350,33 @@ mod tests {
         let mut text = s.to_owned();
         restore(&mut text, tracks, reserved);
         text
+    }
+    #[test]
+    fn recover_spaces_only_at_confirmed_word_boundaries() {
+        let heard = |s: &str, a: &str, b: &str| {
+            [
+                track(s, &[0, 120, 420, 720]),
+                track(a, &[0, 120, 420, 720]),
+                track(b, &[280, 400, 760, 1020]),
+            ]
+        };
+        let alt = heard("说|just|I|走", "说|just| I|走", "说|just|I|走");
+        assert_eq!(result("说 justI 走", &alt, &[]), "说 just I 走");
+        assert_eq!(result("说 justI 走", &alt, &["justI"]), "说 justI 走");
+        assert_eq!(result("说 justI 走", &alt, &["Just"]), "说 justI 走");
+        assert_eq!(result("说 justI.io 走", &alt, &[]), "说 justI.io 走");
+        assert_eq!(result("说 `justI` 走", &alt, &[]), "说 `justI` 走");
+        let live = heard("说|whenever|I|走", "说|whenever|I|走", "说|WHENEVER| I|走");
+        assert_eq!(result("说 wheneverI 走", &live, &[]), "说 whenever I 走");
+        let mut late = live;
+        late[2] = track("说|WHENEVER| I|走", &[200, 400, 1250, 1350]);
+        assert_eq!(result("说 wheneverI 走", &late, &[]), "说 wheneverI 走");
+        let short = heard("看|the|AI|吧", "看|the| AI|吧", "看|the| AI|吧");
+        assert_eq!(result("看 theAI 吧", &short, &[]), "看 the AI 吧");
+        let acronym = heard("看|a|MD|吧", "看|a| MD|吧", "看|a|MD|吧");
+        assert_eq!(result("看 aMD 吧", &acronym, &[]), "看 aMD 吧");
+        let brand = heard("看|Open|AI|吧", "看|Open| AI|吧", "看|Open| AI|吧");
+        assert_eq!(result("看 OpenAI 吧", &brand, &[]), "看 OpenAI 吧");
     }
 
     #[test]
